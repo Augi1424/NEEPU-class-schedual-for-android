@@ -1,0 +1,24 @@
+# Android / Gradle / Kotlin 构建产物
+*.iml
+.gradle/
+.kotlin/
+/local.properties
+/.idea/
+.idea/
+build/
+/app/build/
+/app/release/
+/captures/
+.DS_Store
+
+# 安装包、分发压缩包与本地签名文件不进仓库
+*.apk
+*.aab
+*.zip
+*.jks
+*.keystore
+
+# 个人课表与成绩文件不进仓库
+*.xls
+*.xlsx
+/private_fixtures/

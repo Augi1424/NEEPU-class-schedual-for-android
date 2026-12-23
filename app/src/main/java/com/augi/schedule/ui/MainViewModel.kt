@@ -1,0 +1,547 @@
+package com.augi.schedule.ui
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.augi.schedule.KebiaoApp
+import com.augi.schedule.data.db.*
+import com.augi.schedule.data.repo.ScheduleImportSummary
+import com.augi.schedule.data.repo.ScheduleRepository
+import com.augi.schedule.data.repo.SettingsStore
+import com.augi.schedule.domain.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+
+sealed interface ImportPreviewUi {
+    data class Schedule(
+        val fileName: String,
+        val parsed: ScheduleParseResult,
+        val termCodeInput: String,
+        val cohortYearText: String,
+        val week1MondayText: String,
+        val totalWeeksText: String,
+        val strictExcludeCompleted: Boolean,
+        val replaceAll: Boolean,
+        val creditText: Map<String, String>,
+        val touchedCredits: Set<String>,
+        val matches: Map<String, CreditMatchResult>,
+        val isSaving: Boolean = false
+    ) : ImportPreviewUi
+
+    data class Plan(
+        val fileName: String,
+        val parsed: PlanParseResult,
+        val strictExcludeCompleted: Boolean,
+        val isSaving: Boolean = false
+    ) : ImportPreviewUi
+}
+
+class MainViewModel(private val app: KebiaoApp) : ViewModel() {
+    val repo: ScheduleRepository = app.repository
+    val settings: SettingsStore = app.settingsStore
+
+    val semesters: StateFlow<List<SemesterEntity>> = repo.semesters
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val currentSemesterId: StateFlow<Long> = settings.currentSemesterId
+
+    val activeSemester: StateFlow<SemesterEntity?> = combine(semesters, currentSemesterId) { list, id ->
+        list.firstOrNull { it.id == id } ?: list.lastOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val courses: StateFlow<List<CourseEntity>> = activeSemester
+        .flatMapLatest { s -> if (s != null) repo.observeCourses(s.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val slots: StateFlow<List<CourseSlotEntity>> = activeSemester
+        .flatMapLatest { s -> if (s != null) repo.observeSlots(s.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val sectionTimes: StateFlow<List<SectionTimeEntity>> = activeSemester
+        .flatMapLatest { s -> if (s != null) repo.observeSectionTimes(s.id) else flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCourses: StateFlow<List<CourseEntity>> = repo.allCourses
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val planCourses: StateFlow<List<PlanCourseEntity>> = repo.planCourses
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val planCohortYear: StateFlow<Int?> = repo.planCohortYearText
+        .map { it?.toIntOrNull() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val planTitle: StateFlow<String?> = repo.planTitle
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val todos: StateFlow<List<TodoEntity>> = repo.todos
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val events: StateFlow<List<ScheduleEventEntity>> = repo.events
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val selectedWeek = MutableStateFlow(1)
+    private var lastAutoWeekSemesterId: Long = -1L
+
+    val importPreview = MutableStateFlow<ImportPreviewUi?>(null)
+    val importLoading = MutableStateFlow<String?>(null)
+    val messages = MutableSharedFlow<String>(extraBufferCapacity = 32)
+
+    init {
+        viewModelScope.launch {
+            combine(semesters, currentSemesterId) { list, id -> list to id }.collect { (list, id) ->
+                if (list.isNotEmpty() && list.none { it.id == id }) {
+                    val pick = list.lastOrNull()
+                    if (pick != null) settings.setCurrentSemesterId(pick.id)
+                }
+            }
+        }
+        viewModelScope.launch {
+            activeSemester.collect { sem ->
+                if (sem != null && sem.id != lastAutoWeekSemesterId) {
+                    lastAutoWeekSemesterId = sem.id
+                    selectedWeek.value = computeDefaultWeek(sem)
+                }
+            }
+        }
+    }
+
+    private fun computeDefaultWeek(sem: SemesterEntity): Int {
+        val epochDay = sem.week1MondayEpochDay
+        return if (epochDay != null) {
+            val w = ScheduleLogic.weekNumberOfDate(LocalDate.ofEpochDay(epochDay), LocalDate.now())
+            w.coerceIn(1, sem.totalWeeks)
+        } else selectedWeek.value.coerceIn(1, sem.totalWeeks)
+    }
+
+    fun jumpToCurrentWeek() {
+        val sem = activeSemester.value
+        if (sem?.week1MondayEpochDay != null) {
+            val w = ScheduleLogic.weekNumberOfDate(LocalDate.ofEpochDay(sem.week1MondayEpochDay), LocalDate.now())
+            selectedWeek.value = w.coerceIn(1, sem.totalWeeks)
+            if (w !in 1..sem.totalWeeks) {
+                emitMessage("按第 1 周周一计算今天是第 $w 周（超出 1～${sem.totalWeeks} 范围），已定位到边缘周，可确认日期是否填对")
+            }
+        } else {
+            emitMessage("尚未设置“第 1 周周一”，暂时无法自动判断今天第几周；可在“我的 → 本学期设置”里选择日期")
+        }
+    }
+
+    fun selectSemester(id: Long) {
+        settings.setCurrentSemesterId(id)
+    }
+
+    fun emitMessage(text: String) {
+        viewModelScope.launch { messages.emit(text) }
+    }
+
+    fun runIo(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { block() }
+            } catch (e: Exception) {
+                messages.emit("操作失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            } ?: uri.lastPathSegment ?: "导入文件"
+        } catch (_: Exception) {
+            uri.lastPathSegment ?: "导入文件"
+        }
+    }
+
+    private suspend fun readBytesFromUri(context: Context, uri: Uri): ByteArray = withContext(Dispatchers.IO) {
+        val stream = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("无法打开所选文件（可能被移动或删除了）")
+        stream.use { input ->
+            val bytes = input.readBytes()
+            if (bytes.isEmpty()) throw IllegalArgumentException("所选文件是空的")
+            if (bytes.size > 25 * 1024 * 1024) throw IllegalArgumentException("文件超过 25MB，请确认选的是课表/培养方案文件")
+            bytes
+        }
+    }
+
+    fun startScheduleImport(context: Context, uri: Uri) {
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            importLoading.value = "正在解析课表文件…"
+            try {
+                val fileName = queryDisplayName(appCtx, uri)
+                val bytes = readBytesFromUri(appCtx, uri)
+                val parsed = withContext(Dispatchers.IO) {
+                    val grid = TableFileReader.read(bytes, fileName)
+                    ScheduleParser.parse(grid, fileName)
+                }
+                val existingSems = semesters.value
+                val matchedSem = parsed.termCode?.let { tc -> existingSems.firstOrNull { it.termCode.equals(tc, ignoreCase = true) } }
+                val defaultTerm = matchedSem?.termCode ?: parsed.termCode ?: activeSemester.value?.termCode ?: "我的学期"
+                val cohort = (activeSemester.value?.cohortYear ?: planCohortYear.value ?: settings.defaultCohortYear.value)
+                val semForDates = matchedSem ?: activeSemester.value
+                val week1Text = semForDates?.week1MondayEpochDay?.let { formatEpochDay(it) } ?: ""
+                val totalWeeks = semForDates?.totalWeeks ?: 20
+                val strict = settings.strictExcludeCompleted.value
+
+                importPreview.value = buildSchedulePreview(
+                    fileName = fileName,
+                    parsed = parsed,
+                    termCodeInput = defaultTerm,
+                    cohortYearText = cohort.toString(),
+                    week1MondayText = week1Text,
+                    totalWeeksText = totalWeeks.toString(),
+                    strict = strict,
+                    replaceAll = false,
+                    touched = emptySet(),
+                    existingCredits = emptyMap()
+                )
+            } catch (e: Exception) {
+                messages.emit("课表解析失败：${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                importLoading.value = null
+            }
+        }
+    }
+
+    private suspend fun buildSchedulePreview(
+        fileName: String,
+        parsed: ScheduleParseResult,
+        termCodeInput: String,
+        cohortYearText: String,
+        week1MondayText: String,
+        totalWeeksText: String,
+        strict: Boolean,
+        replaceAll: Boolean,
+        touched: Set<String>,
+        existingCredits: Map<String, String>
+    ): ImportPreviewUi.Schedule {
+        val plan = repo.getPlanDrafts()
+        val cohort = cohortYearText.toIntOrNull() ?: planCohortYear.value ?: settings.defaultCohortYear.value
+        val relTerm = ScheduleLogic.relativeTermOf(termCodeInput, cohort)
+        val matches = mutableMapOf<String, CreditMatchResult>()
+        val creditText = HashMap<String, String>()
+
+        for (pc in parsed.courses) {
+            val m = if (plan.isNotEmpty()) {
+                CreditMatcher.match(pc, plan, CreditMatcher.Options(relTerm, strict))
+            } else {
+                CreditMatchResult(
+                    status = if (pc.csvCredit != null) CreditMatchStatus.AUTO_UNIQUE else CreditMatchStatus.NOT_IN_PLAN,
+                    credit = pc.csvCredit,
+                    representative = null,
+                    candidateCredits = emptyList(),
+                    candidates = emptyList(),
+                    reason = if (pc.csvCredit != null) "尚未导入培养方案；已读取 CSV 文件中自带的学分"
+                    else "尚未导入培养方案，学分可留空；也可稍后在“我的”导入培养方案后自动补齐未锁定学分"
+                )
+            }
+            matches[pc.originKey] = m
+            creditText[pc.originKey] = if (touched.contains(pc.originKey) && existingCredits.containsKey(pc.originKey)) {
+                existingCredits[pc.originKey] ?: ""
+            } else {
+                val suggested = m.credit ?: pc.csvCredit
+                CreditFormat.format(suggested).let { if (it.isEmpty() && suggested != null) suggested.toString() else it }
+            }
+        }
+        return ImportPreviewUi.Schedule(
+            fileName, parsed, termCodeInput, cohortYearText, week1MondayText, totalWeeksText,
+            strict, replaceAll, creditText, touched, matches, false
+        )
+    }
+
+    fun updatePreviewTermCode(value: String) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        importPreview.value = cur.copy(termCodeInput = value)
+    }
+
+    fun applyPreviewTermCodeAndRematch(value: String) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        viewModelScope.launch {
+            val touched = cur.touchedCredits
+            importPreview.value = buildSchedulePreview(
+                cur.fileName, cur.parsed, value, cur.cohortYearText, cur.week1MondayText, cur.totalWeeksText,
+                cur.strictExcludeCompleted, cur.replaceAll, touched, cur.creditText
+            )
+        }
+    }
+
+    fun setPreviewCohortYear(value: String) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        viewModelScope.launch {
+            importPreview.value = buildSchedulePreview(
+                cur.fileName, cur.parsed, cur.termCodeInput, value, cur.week1MondayText, cur.totalWeeksText,
+                cur.strictExcludeCompleted, cur.replaceAll, cur.touchedCredits, cur.creditText
+            )
+        }
+    }
+
+    fun setPreviewWeek1Monday(value: String) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        importPreview.value = cur.copy(week1MondayText = value)
+    }
+
+    fun setPreviewTotalWeeks(value: String) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        importPreview.value = cur.copy(totalWeeksText = value)
+    }
+
+    fun setPreviewReplaceAll(value: Boolean) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        importPreview.value = cur.copy(replaceAll = value)
+    }
+
+    fun setPreviewStrictExclude(value: Boolean) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        settings.setStrictExcludeCompleted(value)
+        viewModelScope.launch {
+            importPreview.value = buildSchedulePreview(
+                cur.fileName, cur.parsed, cur.termCodeInput, cur.cohortYearText, cur.week1MondayText, cur.totalWeeksText,
+                value, cur.replaceAll, cur.touchedCredits, cur.creditText
+            )
+        }
+    }
+
+    fun setPreviewCourseCredit(originKey: String, text: String) {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        val newCredits = HashMap(cur.creditText)
+        newCredits[originKey] = text
+        importPreview.value = cur.copy(
+            creditText = newCredits,
+            touchedCredits = cur.touchedCredits + originKey
+        )
+    }
+
+    fun applyPreviewCandidateCredit(originKey: String, credit: Double) {
+        setPreviewCourseCredit(originKey, CreditFormat.format(credit))
+    }
+
+    fun resetPreviewAutoCredits() {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        viewModelScope.launch {
+            importPreview.value = buildSchedulePreview(
+                cur.fileName, cur.parsed, cur.termCodeInput, cur.cohortYearText, cur.week1MondayText, cur.totalWeeksText,
+                cur.strictExcludeCompleted, cur.replaceAll, emptySet(), emptyMap()
+            )
+            emitMessage("已按培养方案重新计算全部预览学分（手动修改已重置）")
+        }
+    }
+
+    fun confirmScheduleImport() {
+        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
+        if (cur.isSaving) return
+        if (cur.termCodeInput.trim().isEmpty()) {
+            emitMessage("目标学期代码不能为空")
+            return
+        }
+        val totalWeeks = cur.totalWeeksText.trim().toIntOrNull()
+        if (totalWeeks == null || totalWeeks !in 1..60) {
+            emitMessage("学期总周数需为 1～60 的整数")
+            return
+        }
+        val cohort = if (cur.cohortYearText.isBlank()) null else cur.cohortYearText.trim().toIntOrNull()
+        if (cohort != null && cohort !in 1900..2200) {
+            emitMessage("入学年份格式不正确（如 2025）")
+            return
+        }
+        var week1Monday: LocalDate? = null
+        if (cur.week1MondayText.isNotBlank()) {
+            val parsedDate = parseFlexibleDate(cur.week1MondayText)
+            if (parsedDate == null) {
+                emitMessage("第 1 周周一日期格式不正确，请用日期选择按钮选择")
+                return
+            }
+            week1Monday = alignMonday(parsedDate)
+        }
+        val credits = HashMap<String, Double?>()
+        for (pc in cur.parsed.courses) {
+            val t = (cur.creditText[pc.originKey] ?: "").trim()
+            if (t.isEmpty()) {
+                credits[pc.originKey] = null
+            } else {
+                val v = t.toDoubleOrNull()
+                if (v == null || v < 0.0 || v > 50.0) {
+                    emitMessage("「${pc.name}」的学分“$t”不是有效数字（0～50），请修改后再导入")
+                    return
+                }
+                credits[pc.originKey] = v
+            }
+        }
+
+        viewModelScope.launch {
+            importPreview.value = cur.copy(isSaving = true)
+            try {
+                val (semId, summary) = withContext(Dispatchers.IO) {
+                    val id = repo.ensureSemester(cur.termCodeInput.trim(), cohort)
+                    val s = repo.commitScheduleImport(
+                        semesterId = id,
+                        parsed = cur.parsed,
+                        cohortYear = cohort,
+                        week1MondayEpochDay = week1Monday?.toEpochDay(),
+                        totalWeeks = totalWeeks,
+                        previewCredits = credits,
+                        manualCreditKeys = cur.touchedCredits,
+                        strictExcludeCompleted = cur.strictExcludeCompleted,
+                        replaceAll = cur.replaceAll
+                    )
+                    id to s
+                }
+                settings.setCurrentSemesterId(semId)
+                selectedWeek.value = when {
+                    week1Monday != null -> ScheduleLogic.weekNumberOfDate(week1Monday, LocalDate.now()).coerceIn(1, totalWeeks)
+                    else -> selectedWeek.value.coerceIn(1, totalWeeks)
+                }
+                val nullCount = credits.values.count { it == null }
+                importPreview.value = null
+                val extra = buildString {
+                    if (summary.keptManualSlots > 0) append("；保留了 ${summary.keptManualSlots} 条手动改过的时段")
+                    if (summary.keptOldCourses > 0) append("；保留了 ${summary.keptOldCourses} 门有手动修改的旧课程")
+                    if (nullCount > 0) append("；$nullCount 门课学分暂未填入，可点课程卡片补填")
+                    if (week1Monday != null) append("；已按所在周周一 ${formatEpochDay(week1Monday.toEpochDay())} 记录")
+                }
+                emitMessage("课表导入完成：新增 ${summary.insertedCourses} 门、更新 ${summary.updatedCourses} 门、移除 ${summary.deletedCourses} 门$extra")
+            } catch (e: Exception) {
+                importPreview.value = cur.copy(isSaving = false)
+                emitMessage("课表导入失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun startPlanImport(context: Context, uri: Uri) {
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            importLoading.value = "正在解析培养方案…"
+            try {
+                val fileName = queryDisplayName(appCtx, uri)
+                val bytes = readBytesFromUri(appCtx, uri)
+                val parsed = withContext(Dispatchers.IO) {
+                    PlanParser.parse(TableFileReader.read(bytes, fileName))
+                }
+                importPreview.value = ImportPreviewUi.Plan(
+                    fileName = fileName,
+                    parsed = parsed,
+                    strictExcludeCompleted = settings.strictExcludeCompleted.value
+                )
+            } catch (e: Exception) {
+                messages.emit("培养方案解析失败：${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                importLoading.value = null
+            }
+        }
+    }
+
+    fun setPlanPreviewStrict(value: Boolean) {
+        settings.setStrictExcludeCompleted(value)
+        val cur = importPreview.value as? ImportPreviewUi.Plan ?: return
+        importPreview.value = cur.copy(strictExcludeCompleted = value)
+    }
+
+    fun confirmPlanImport() {
+        val cur = importPreview.value as? ImportPreviewUi.Plan ?: return
+        if (cur.isSaving) return
+        viewModelScope.launch {
+            importPreview.value = cur.copy(isSaving = true)
+            try {
+                val summary = withContext(Dispatchers.IO) { repo.commitPlanImport(cur.parsed, cur.strictExcludeCompleted) }
+                if (cur.parsed.cohortYear != null) {
+                    settings.setDefaultCohortYear(cur.parsed.cohortYear)
+                }
+                importPreview.value = null
+                emitMessage("培养方案已导入（${summary.insertedPlanRows} 条）：已自动补齐/更新 ${summary.autoMatchedCourses} 门未锁定课程学分，${summary.unmatchedCourses} 门暂无自动学分")
+            } catch (e: Exception) {
+                importPreview.value = cur.copy(isSaving = false)
+                emitMessage("培养方案导入失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun dismissImportPreview() {
+        importPreview.value = null
+    }
+
+    suspend fun buildExportCsvText(): String = withContext(Dispatchers.IO) {
+        val sem = activeSemester.value ?: throw IllegalStateException("当前没有可导出的学期")
+        repo.buildExportCsv(sem.id)
+    }
+
+    // 课程与时段操作
+    fun saveCourseManual(course: CourseEntity, lockCredit: Boolean, lockInfo: Boolean) =
+        runIo { repo.saveCourseManual(course, lockCredit, lockInfo) }
+
+    fun createManualCourse(name: String, credit: Double?, onCreated: (Long) -> Unit) {
+        val sem = activeSemester.value ?: return
+        viewModelScope.launch {
+            try {
+                val id = withContext(Dispatchers.IO) { repo.createManualCourse(sem.id, name, credit) }
+                onCreated(id)
+            } catch (e: Exception) {
+                messages.emit("新增课程失败：${e.message}")
+            }
+        }
+    }
+
+    fun deleteCourse(course: CourseEntity) = runIo { repo.deleteCourse(course) }
+    fun saveSlotManual(slot: CourseSlotEntity, clearUnscheduledOverlap: Boolean = false) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    repo.saveSlotManual(slot)
+                    if (clearUnscheduledOverlap) {
+                        val course = repo.getCourseById(slot.courseId)
+                        if (course != null) {
+                            val remaining = WeekCodec.decode(course.unscheduledWeeksCsv) - WeekCodec.decode(slot.weeksCsv)
+                            repo.updateCourseUnscheduled(course, remaining)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                messages.emit("保存时段失败：${e.message}")
+            }
+        }
+    }
+
+    fun deleteSlot(id: Long) = runIo { repo.deleteSlot(id) }
+    fun rematchCourseCredit(courseId: Long) = runIo { repo.rematchSingleCourseCredit(courseId, settings.strictExcludeCompleted.value) }
+
+    fun saveSemester(entity: SemesterEntity) = runIo { repo.saveSemester(entity) }
+    fun deleteSemester(entity: SemesterEntity) = runIo { repo.deleteSemester(entity) }
+    fun saveSectionTime(entity: SectionTimeEntity) = runIo { repo.saveSectionTime(entity) }
+
+    fun replaceSectionTimes(entries: List<SectionTimeEntity>) {
+        val sem = activeSemester.value ?: return
+        runIo {
+            repo.replaceSectionTimes(sem.id, entries.map { it.copy(semesterId = sem.id) })
+            emitMessage("小节上下课时间已保存")
+        }
+    }
+
+    fun rematchCurrentSemesterCredits() {
+        val sem = activeSemester.value ?: return
+        runIo {
+            val (matched, unmatched) = repo.rematchSemesterCredits(sem.id, settings.strictExcludeCompleted.value)
+            emitMessage("已重算未锁定学分：$matched 门已填入，$unmatched 门暂未匹配（手动改过的学分保持不变）")
+        }
+    }
+
+    // 待办与日程（仅应用内管理，不做系统提醒）
+    fun upsertTodo(entity: TodoEntity) = runIo {
+        repo.upsertTodo(entity.copy(createdAt = if (entity.id == 0L) System.currentTimeMillis() else entity.createdAt))
+    }
+
+    fun toggleTodo(entity: TodoEntity) = runIo {
+        repo.upsertTodo(entity.copy(isDone = !entity.isDone, completedAt = if (!entity.isDone) System.currentTimeMillis() else null))
+    }
+
+    fun deleteTodo(entity: TodoEntity) = runIo { repo.deleteTodo(entity) }
+    fun upsertEvent(entity: ScheduleEventEntity) = runIo { repo.upsertEvent(entity) }
+    fun deleteEvent(entity: ScheduleEventEntity) = runIo { repo.deleteEvent(entity) }
+
+    companion object {
+        fun factory(app: KebiaoApp): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = MainViewModel(app) as T
+        }
+    }
+}
