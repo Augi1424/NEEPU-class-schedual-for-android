@@ -50,21 +50,21 @@ data class ScheduleParseResult(
 
 data class PlanCourseDraft(
     val localId: Long = 0L,
-    val categoryGroup: String,
-    val courseCode: String,
+    val categoryGroup: String = "",
+    val courseCode: String = "",
     val name: String,
     val credit: Double?,
-    val lectureHours: Double?,
-    val practiceHours: Double?,
-    val computerHours: Double?,
-    val labHours: Double?,
-    val otherHours: Double?,
-    val totalHours: Double?,
-    val openTerms: Set<Int>,
-    val courseNature: String,
-    val courseAttribute: String,
-    val completionStatus: String,
-    val sourceRow: Int
+    val lectureHours: Double? = null,
+    val practiceHours: Double? = null,
+    val computerHours: Double? = null,
+    val labHours: Double? = null,
+    val otherHours: Double? = null,
+    val totalHours: Double? = null,
+    val openTerms: Set<Int> = emptySet(),
+    val courseNature: String = "",
+    val courseAttribute: String = "",
+    val completionStatus: String = "",
+    val sourceRow: Int = 0
 ) {
     val isCompleted: Boolean get() = completionStatus.startsWith("已修")
     val stableKey: String get() = if (localId != 0L) "db_$localId" else "row_$sourceRow"
@@ -82,10 +82,8 @@ enum class CreditMatchStatus {
     AUTO_UNIQUE,
     AUTO_SAME_CREDIT,
     AUTO_SCORED,
-    COMPLETED_FALLBACK,
     AMBIGUOUS,
-    NOT_IN_PLAN,
-    ALL_COMPLETED_EXCLUDED
+    NOT_IN_PLAN
 }
 
 data class CreditCandidate(
@@ -104,7 +102,5 @@ data class CreditMatchResult(
     val reason: String
 ) {
     val needsUserConfirm: Boolean
-        get() = status == CreditMatchStatus.AMBIGUOUS ||
-            status == CreditMatchStatus.NOT_IN_PLAN ||
-            status == CreditMatchStatus.ALL_COMPLETED_EXCLUDED
+        get() = status == CreditMatchStatus.AMBIGUOUS || status == CreditMatchStatus.NOT_IN_PLAN
 }

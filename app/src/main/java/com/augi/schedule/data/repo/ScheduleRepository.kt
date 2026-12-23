@@ -4,7 +4,6 @@ import androidx.room.withTransaction
 import com.augi.schedule.data.db.*
 import com.augi.schedule.domain.*
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 
 data class ScheduleImportSummary(
     val insertedCourses: Int,
@@ -20,18 +19,27 @@ data class PlanImportSummary(
     val unmatchedCourses: Int
 )
 
+data class GpaEntryDraft(
+    val name: String,
+    val courseCode: String = "",
+    val credit: Double?,
+    val source: String = ""
+)
+
 class ScheduleRepository(private val db: AppDatabase) {
     private val semesterDao = db.semesterDao()
     private val planDao = db.planCourseDao()
     private val courseDao = db.courseDao()
     private val todoDao = db.todoDao()
     private val eventDao = db.scheduleEventDao()
+    private val gpaDao = db.gpaDao()
 
     val semesters: Flow<List<SemesterEntity>> = semesterDao.observeAll()
     val planCourses: Flow<List<PlanCourseEntity>> = planDao.observeAll()
     val allCourses: Flow<List<CourseEntity>> = courseDao.observeAllCourses()
     val todos: Flow<List<TodoEntity>> = todoDao.observeAll()
     val events: Flow<List<ScheduleEventEntity>> = eventDao.observeAll()
+    val gpaEntries: Flow<List<GpaEntryEntity>> = gpaDao.observeAll()
 
     val planCohortYearText: Flow<String?> = planDao.observeMeta("plan_cohort_year")
     val planTitle: Flow<String?> = planDao.observeMeta("plan_title")
@@ -77,7 +85,7 @@ class ScheduleRepository(private val db: AppDatabase) {
         for (e in entries) semesterDao.insertSectionTime(e)
     }
 
-    suspend fun rematchSemesterCredits(semesterId: Long, strictExcludeCompleted: Boolean): Pair<Int, Int> = db.withTransaction {
+    suspend fun rematchSemesterCredits(semesterId: Long): Pair<Int, Int> = db.withTransaction {
         val sem = semesterDao.getById(semesterId)
         val plan = getPlanDrafts()
         val relTerm = ScheduleLogic.relativeTermOf(sem?.termCode, sem?.cohortYear ?: getPlanCohortYear())
@@ -87,7 +95,7 @@ class ScheduleRepository(private val db: AppDatabase) {
             if (c.creditManuallyEdited) continue
             val slots = courseDao.getSlotsForCourse(c.id).map { it.toParsed() }
             val draft = ParsedCourse(c.name, c.originKey ?: TextNorm.name(c.name), slots, WeekCodec.decode(c.unscheduledWeeksCsv))
-            val m = CreditMatcher.match(draft, plan, CreditMatcher.Options(relTerm, strictExcludeCompleted))
+            val m = CreditMatcher.match(draft, plan, CreditMatcher.Options(relTerm))
             if (m.credit != null) matched++ else unmatched++
             courseDao.update(
                 c.copy(
@@ -98,6 +106,73 @@ class ScheduleRepository(private val db: AppDatabase) {
             )
         }
         Pair(matched, unmatched)
+    }
+
+    private suspend fun rematchAllSemestersCreditsInternal(defaultCohort: Int?): Pair<Int, Int> {
+        val allSemesters = semesterDao.getAll().associateBy { it.id }
+        val planDrafts = planDao.getAll().map { it.toDraft() }
+        var matched = 0
+        var unmatched = 0
+        val updates = ArrayList<CourseEntity>()
+        for (c in courseDao.getAllCourses()) {
+            if (c.creditManuallyEdited) continue
+            val sem = allSemesters[c.semesterId]
+            val relTerm = ScheduleLogic.relativeTermOf(sem?.termCode, sem?.cohortYear ?: defaultCohort)
+            val slots = courseDao.getSlotsForCourse(c.id).map { it.toParsed() }
+            val draft = ParsedCourse(
+                name = c.name,
+                originKey = c.originKey ?: TextNorm.name(c.name),
+                slots = slots,
+                unscheduledWeeks = WeekCodec.decode(c.unscheduledWeeksCsv)
+            )
+            val m = CreditMatcher.match(draft, planDrafts, CreditMatcher.Options(relTerm))
+            if (m.credit != null) matched++ else unmatched++
+            updates.add(
+                c.copy(
+                    credit = m.credit,
+                    courseCode = if (c.infoManuallyEdited) c.courseCode else (m.representative?.courseCode ?: c.courseCode),
+                    creditSourceLabel = m.reason
+                )
+            )
+        }
+        if (updates.isNotEmpty()) courseDao.updateAll(updates)
+        return Pair(matched, unmatched)
+    }
+
+    /**
+     * 手动往培养方案学分库添加课程（仅名称必填，其余可为空）。
+     * 保存后立即触发未锁定课程学分重算，让课表里同名缺学分的课马上能匹配到（如“党史”）。
+     */
+    suspend fun addManualPlanCourse(
+        name: String,
+        credit: Double?,
+        courseCode: String = "",
+        totalHours: Double? = null,
+        openTermsText: String = "",
+        categoryGroup: String = "手动添加"
+    ): Pair<Int, Int> = db.withTransaction {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "课程名称不能为空" }
+        require(credit == null || (credit >= 0.0 && credit <= 50.0)) { "学分需在 0～50 之间" }
+        require(totalHours == null || (totalHours >= 0.0 && totalHours <= 1000.0)) { "总学时不合法" }
+
+        val minRow = planDao.getAll().minOfOrNull { it.sourceRow } ?: 0
+        val manualRow = if (minRow < 0) minRow - 1 else -1
+        planDao.insertAll(
+            listOf(
+                PlanCourseEntity(
+                    categoryGroup = categoryGroup.trim().ifBlank { "手动添加" },
+                    courseCode = courseCode.trim(),
+                    name = cleanName,
+                    credit = credit,
+                    totalHours = totalHours,
+                    openTermsCsv = WeekCodec.encode(WeekCodec.parseTermSet(openTermsText)),
+                    completionStatus = "",
+                    sourceRow = manualRow
+                )
+            )
+        )
+        rematchAllSemestersCreditsInternal(getPlanCohortYear())
     }
 
     suspend fun saveSlotManual(entity: CourseSlotEntity) {
@@ -147,11 +222,13 @@ class ScheduleRepository(private val db: AppDatabase) {
 
     suspend fun getCourseById(id: Long): CourseEntity? = courseDao.getById(id)
 
+    suspend fun getCoursesForSemester(semesterId: Long): List<CourseEntity> = courseDao.getForSemester(semesterId)
+
     suspend fun updateCourseUnscheduled(course: CourseEntity, remainingWeeks: Set<Int>) {
         courseDao.update(course.copy(unscheduledWeeksCsv = WeekCodec.encode(remainingWeeks)))
     }
 
-    suspend fun rematchSingleCourseCredit(courseId: Long, strictExcludeCompleted: Boolean) {
+    suspend fun rematchSingleCourseCredit(courseId: Long) {
         val c = courseDao.getById(courseId) ?: return
         val semester = semesterDao.getById(c.semesterId)
         val plan = getPlanDrafts()
@@ -163,7 +240,7 @@ class ScheduleRepository(private val db: AppDatabase) {
             slots = slots.map { it.toParsed() },
             unscheduledWeeks = WeekCodec.decode(c.unscheduledWeeksCsv)
         )
-        val match = CreditMatcher.match(parsed, plan, CreditMatcher.Options(relTerm, strictExcludeCompleted))
+        val match = CreditMatcher.match(parsed, plan, CreditMatcher.Options(relTerm))
         courseDao.update(
             c.copy(
                 credit = match.credit,
@@ -174,42 +251,19 @@ class ScheduleRepository(private val db: AppDatabase) {
         )
     }
 
-    suspend fun commitPlanImport(parsed: PlanParseResult, strictExcludeCompleted: Boolean): PlanImportSummary = db.withTransaction {
+    suspend fun commitPlanImport(parsed: PlanParseResult): PlanImportSummary = db.withTransaction {
+        // 保留用户手动添加的培养方案行（source_row < 0 为手动项标记），重导方案文件不会冲掉手动补的课
+        val manualRows = planDao.getAll().filter { it.sourceRow < 0 }
         planDao.deleteAll()
         planDao.insertAll(parsed.courses.map { it.toEntity() })
+        if (manualRows.isNotEmpty()) planDao.insertAll(manualRows)
         if (parsed.cohortYear != null) {
             planDao.setMeta(MetaEntity("plan_cohort_year", parsed.cohortYear.toString()))
         }
         planDao.setMeta(MetaEntity("plan_title", parsed.title))
         planDao.setMeta(MetaEntity("plan_imported_at", System.currentTimeMillis().toString()))
 
-        val planDrafts = parsed.courses
-        val allSemesters = semesterDao.getAll().associateBy { it.id }
-        var matched = 0
-        var unmatched = 0
-        val updates = ArrayList<CourseEntity>()
-        for (c in courseDao.getAllCourses()) {
-            if (c.creditManuallyEdited) continue
-            val sem = allSemesters[c.semesterId]
-            val relTerm = ScheduleLogic.relativeTermOf(sem?.termCode, sem?.cohortYear ?: parsed.cohortYear)
-            val slots = courseDao.getSlotsForCourse(c.id).map { it.toParsed() }
-            val draft = ParsedCourse(
-                name = c.name,
-                originKey = c.originKey ?: TextNorm.name(c.name),
-                slots = slots,
-                unscheduledWeeks = WeekCodec.decode(c.unscheduledWeeksCsv)
-            )
-            val m = CreditMatcher.match(draft, planDrafts, CreditMatcher.Options(relTerm, strictExcludeCompleted))
-            if (m.credit != null) matched++ else unmatched++
-            updates.add(
-                c.copy(
-                    credit = m.credit,
-                    courseCode = if (c.infoManuallyEdited) c.courseCode else (m.representative?.courseCode ?: c.courseCode),
-                    creditSourceLabel = m.reason
-                )
-            )
-        }
-        if (updates.isNotEmpty()) courseDao.updateAll(updates)
+        val (matched, unmatched) = rematchAllSemestersCreditsInternal(parsed.cohortYear)
         PlanImportSummary(parsed.courses.size, matched, unmatched)
     }
 
@@ -221,7 +275,6 @@ class ScheduleRepository(private val db: AppDatabase) {
         totalWeeks: Int,
         previewCredits: Map<String, Double?>,
         manualCreditKeys: Set<String>,
-        strictExcludeCompleted: Boolean,
         replaceAll: Boolean
     ): ScheduleImportSummary = db.withTransaction {
         val semester = semesterDao.getById(semesterId) ?: throw IllegalStateException("目标学期不存在")
@@ -254,7 +307,7 @@ class ScheduleRepository(private val db: AppDatabase) {
 
         for (pc in parsed.courses) {
             val autoMatch = if (planDrafts.isNotEmpty()) {
-                CreditMatcher.match(pc, planDrafts, CreditMatcher.Options(relTerm, strictExcludeCompleted))
+                CreditMatcher.match(pc, planDrafts, CreditMatcher.Options(relTerm))
             } else null
             val creditValue = if (previewCredits.containsKey(pc.originKey)) previewCredits[pc.originKey] else autoMatch?.credit ?: pc.csvCredit
             val creditEdited = pc.originKey in manualCreditKeys
@@ -400,6 +453,85 @@ class ScheduleRepository(private val db: AppDatabase) {
     suspend fun upsertEvent(entity: ScheduleEventEntity) = eventDao.upsert(entity)
 
     suspend fun deleteEvent(entity: ScheduleEventEntity) = eventDao.delete(entity)
+
+    // ---------- GPA 计算条目 ----------
+    /** 批量加入 GPA 列表，按“课程名+编号”去重；返回 (新加入条数, 已存在跳过条数)。 */
+    suspend fun addGpaEntries(drafts: List<GpaEntryDraft>): Pair<Int, Int> = db.withTransaction {
+        var added = 0
+        var skipped = 0
+        var order = gpaDao.maxSortOrder()
+        for (d in drafts) {
+            val cleanName = d.name.trim()
+            if (cleanName.isEmpty()) continue
+            val ref = gpaRefKey(cleanName, d.courseCode)
+            if (gpaDao.findByRefKey(ref) != null) {
+                skipped++
+                continue
+            }
+            order++
+            gpaDao.insert(
+                GpaEntryEntity(
+                    refKey = ref,
+                    name = cleanName,
+                    courseCode = d.courseCode.trim(),
+                    creditText = if (d.credit != null) CreditFormat.format(d.credit) else "",
+                    gradePointText = "",
+                    source = d.source,
+                    sortOrder = order
+                )
+            )
+            added++
+        }
+        Pair(added, skipped)
+    }
+
+    suspend fun addGpaManualEntry(name: String, creditText: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        val ref = gpaRefKey(clean, "")
+        if (gpaDao.findByRefKey(ref) != null) return false
+        gpaDao.insert(
+            GpaEntryEntity(
+                refKey = ref,
+                name = clean,
+                courseCode = "",
+                creditText = creditText.trim(),
+                gradePointText = "",
+                source = "手动",
+                sortOrder = gpaDao.maxSortOrder() + 1
+            )
+        )
+        return true
+    }
+
+    suspend fun updateGpaCreditText(id: Long, text: String) = gpaDao.updateCreditText(id, text)
+    suspend fun updateGpaGradePointText(id: Long, text: String) = gpaDao.updateGradePointText(id, text)
+    suspend fun deleteGpaEntry(entity: GpaEntryEntity) = gpaDao.delete(entity)
+    suspend fun clearGpaEntries() = gpaDao.deleteAll()
+
+    /** 给 GPA 列表里学分留空的条目按培养方案自动匹配学分（忽略已修/未修），不覆盖已填学分。 */
+    suspend fun autoFillMissingGpaCredits(semesterId: Long?, cohortYearHint: Int?): Pair<Int, Int> = db.withTransaction {
+        val sem = if (semesterId != null) semesterDao.getById(semesterId) else null
+        val relTerm = ScheduleLogic.relativeTermOf(sem?.termCode, sem?.cohortYear ?: getPlanCohortYear() ?: cohortYearHint)
+        val plan = getPlanDrafts()
+        var filled = 0
+        var missing = 0
+        for (e in gpaDao.getAll()) {
+            if (e.creditText.isNotBlank()) continue
+            val m = CreditMatcher.match(
+                ParsedCourse(e.name, TextNorm.name(e.name)),
+                plan,
+                CreditMatcher.Options(relTerm)
+            )
+            if (m.credit != null) {
+                gpaDao.updateCreditText(e.id, CreditFormat.format(m.credit))
+                filled++
+            } else missing++
+        }
+        Pair(filled, missing)
+    }
+
+    private fun gpaRefKey(name: String, code: String): String = "${TextNorm.name(name)}|${code.trim()}"
 
     private fun PlanCourseEntity.toDraft() = PlanCourseDraft(
         localId = id,

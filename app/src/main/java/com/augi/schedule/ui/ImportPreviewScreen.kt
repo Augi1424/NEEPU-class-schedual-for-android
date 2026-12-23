@@ -175,15 +175,6 @@ private fun SchedulePreviewPage(cur: ImportPreviewUi.Schedule, vm: MainViewModel
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text("完全排除培养方案中的“已修”记录", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("关闭（默认）：未修优先，同名全部已修才回退参考；开启：绝不采用已修记录", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(checked = cur.strictExcludeCompleted, onCheckedChange = { vm.setPreviewStrictExclude(it) })
-                    }
-
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
                             Text("覆盖重建该学期课表", fontSize = 13.sp)
@@ -248,15 +239,13 @@ private fun CoursePreviewCreditCard(pc: ParsedCourse, cur: ImportPreviewUi.Sched
 
     val badgeText = when (status) {
         CreditMatchStatus.AUTO_UNIQUE -> "唯一自动"
-        CreditMatchStatus.AUTO_SAME_CREDIT -> "同未修学分"
+        CreditMatchStatus.AUTO_SAME_CREDIT -> "同名同学分"
         CreditMatchStatus.AUTO_SCORED -> "打分匹配"
-        CreditMatchStatus.COMPLETED_FALLBACK -> "已修回退"
         CreditMatchStatus.AMBIGUOUS -> "需确认候选"
         CreditMatchStatus.NOT_IN_PLAN -> "方案未收录"
-        CreditMatchStatus.ALL_COMPLETED_EXCLUDED -> "已修已排除"
         null -> "手动/未导入方案"
     }
-    val isWarn = status == CreditMatchStatus.AMBIGUOUS || status == CreditMatchStatus.ALL_COMPLETED_EXCLUDED || status == CreditMatchStatus.NOT_IN_PLAN || (creditStr.isBlank())
+    val isWarn = status == CreditMatchStatus.AMBIGUOUS || status == CreditMatchStatus.NOT_IN_PLAN || creditStr.isBlank()
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -320,11 +309,11 @@ private fun CoursePreviewCreditCard(pc: ParsedCourse, cur: ImportPreviewUi.Sched
                 }
             }
 
-            if (status == CreditMatchStatus.AMBIGUOUS || status == CreditMatchStatus.ALL_COMPLETED_EXCLUDED) {
+            if (status == CreditMatchStatus.AMBIGUOUS || (m?.candidates?.size ?: 0) > 1) {
                 m?.candidates?.take(5)?.forEach { c ->
                     val p = c.planCourse
                     Text(
-                        "• 编号 ${p.courseCode} · ${CreditFormat.format(c.creditValue)}学分 · 学期 ${p.openTerms.joinToString(",")} · 学时 ${p.totalHours?.let { CreditFormat.format(it) } ?: "?"} · ${if (p.isCompleted) p.completionStatus else "未修"}",
+                        "• 编号 ${p.courseCode} · ${CreditFormat.format(c.creditValue)}学分 · 学期 ${p.openTerms.joinToString(",")} · 学时 ${p.totalHours?.let { CreditFormat.format(it) } ?: "?"}",
                         fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -348,21 +337,8 @@ private fun PlanPreviewPage(cur: ImportPreviewUi.Plan, vm: MainViewModel, modifi
                     Text("文件：${cur.fileName}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text("标题：${cur.parsed.title}", fontSize = 12.sp)
                     Text("适用年级：${cur.parsed.cohortYear?.let { "${it}级" } ?: "未识别"} · 有效课程明细 ${cur.parsed.courses.size} 条（已跳过小计/合计/横幅 ${cur.parsed.skippedSummaryRows} 行）", fontSize = 12.sp)
-                    val completed = cur.parsed.courses.count { it.isCompleted }
-                    Text("其中已标“已修” $completed 条，其余 ${cur.parsed.courses.size - completed} 条未标已修", fontSize = 12.sp)
-                    Text("确认后会整体替换培养方案库，并自动重算所有未手动锁定学分的课程；你手动改过学分的课程不会被覆盖。", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("完全排除培养方案中的“已修”记录", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("开启后严格只取未修记录；默认关闭（未修优先，全已修才回退）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = cur.strictExcludeCompleted, onCheckedChange = { vm.setPlanPreviewStrict(it) })
+                    Text("同名课程按名称合并匹配（不区分已修/未修）", fontSize = 12.sp)
+                    Text("确认后更新培养方案库（保留手动添加的课程行），并自动重算未手动锁定学分的课程；手动改过的学分不会被覆盖。", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -378,7 +354,7 @@ private fun PlanPreviewPage(cur: ImportPreviewUi.Plan, vm: MainViewModel, modifi
             }
         }
 
-        item { Text("课程明细预览（可核对学分与已修状态）", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+        item { Text("课程明细预览（可核对课程与学分）", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
 
         items(cur.parsed.courses, key = { it.sourceRow }) { c ->
             Card(Modifier.fillMaxWidth()) {
@@ -392,7 +368,6 @@ private fun PlanPreviewPage(cur: ImportPreviewUi.Plan, vm: MainViewModel, modifi
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(if (c.credit != null) "${CreditFormat.format(c.credit)} 学分" else "学分空", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(if (c.isCompleted) c.completionStatus else "未修", fontSize = 10.sp, color = if (c.isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

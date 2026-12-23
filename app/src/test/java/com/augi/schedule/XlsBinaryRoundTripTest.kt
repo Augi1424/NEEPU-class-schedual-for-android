@@ -133,7 +133,7 @@ class XlsBinaryRoundTripTest {
 
         val relTerm = ScheduleLogic.relativeTermOf(parsed.termCode, plan.cohortYear)
         assertEquals(3, relTerm)
-        val results = parsed.courses.associate { it.originKey to CreditMatcher.match(it, plan.courses, CreditMatcher.Options(relTerm, false)) }
+        val results = parsed.courses.associate { it.originKey to CreditMatcher.match(it, plan.courses, CreditMatcher.Options(relTerm)) }
         assertEquals(0.5, results[TextNorm.name("体育")]!!.credit)
         assertEquals(3.0, results[TextNorm.name("电磁场")]!!.credit)
         assertEquals(1.5, results[TextNorm.name("C语言程序设计")]!!.credit)

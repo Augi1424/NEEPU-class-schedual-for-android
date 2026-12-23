@@ -48,7 +48,7 @@ class RoomEndToEndRobolectricTest {
     )
 
     private suspend fun importFixturePlan(): com.augi.schedule.data.repo.PlanImportSummary =
-        repo.commitPlanImport(planResultFromFixtures(), strictExcludeCompleted = false)
+        repo.commitPlanImport(planResultFromFixtures())
 
     private suspend fun importFixtureSchedule(
         semId: Long,
@@ -63,7 +63,7 @@ class RoomEndToEndRobolectricTest {
         val previewCredits = HashMap<String, Double?>()
         for (pc in parsed.courses) {
             previewCredits[pc.originKey] = creditOverrides[pc.originKey]
-                ?: CreditMatcher.match(pc, plan, CreditMatcher.Options(relTerm, false)).credit
+                ?: CreditMatcher.match(pc, plan, CreditMatcher.Options(relTerm)).credit
         }
         repo.commitScheduleImport(
             semesterId = semId,
@@ -73,7 +73,6 @@ class RoomEndToEndRobolectricTest {
             totalWeeks = 20,
             previewCredits = previewCredits,
             manualCreditKeys = touchedKeys,
-            strictExcludeCompleted = false,
             replaceAll = replaceAll
         )
     }
@@ -99,7 +98,7 @@ class RoomEndToEndRobolectricTest {
         val byKey = courses.associateBy { it.originKey }
         assertEquals(3.0, byKey[TextNorm.name("电磁场")]!!.credit)
         assertEquals("102100020", byKey[TextNorm.name("电磁场")]!!.courseCode)
-        assertEquals(2.5, byKey[TextNorm.name("电路原理")]!!.credit) // 已修回退
+        assertEquals(2.5, byKey[TextNorm.name("电路原理")]!!.credit) // 同名多学分按学期/学时打分
         assertEquals(1.5, byKey[TextNorm.name("C语言程序设计")]!!.credit)
         assertNull(byKey[TextNorm.name("党史")]!!.credit)
         assertEquals("105100020", byKey[TextNorm.name("C语言程序设计")]!!.courseCode)
@@ -156,18 +155,18 @@ class RoomEndToEndRobolectricTest {
                 courses = r.courses.map { d ->
                     when {
                         d.name == "电磁场" -> d.copy(credit = 4.0)
-                        d.name == "体育" && !d.isCompleted -> d.copy(credit = 9.9)
+                        d.name == "体育" && d.openTerms.contains(3) -> d.copy(credit = 9.9)
                         else -> d
                     }
                 }
             )
         }
-        repo.commitPlanImport(modifiedPlan, strictExcludeCompleted = false)
+        repo.commitPlanImport(modifiedPlan)
         assertEquals("未锁定的电磁场应随培养方案自动更新为 4.0", 4.0, db.courseDao().getById(db.courseDao().getForSemester(semId).first { it.name == "电磁场" }.id)!!.credit)
         assertEquals("手动锁定过的体育学分必须保持 1.5", 1.5, db.courseDao().getById(pe.id)!!.credit)
 
         // 4. 按方案重算解锁：新培养方案里体育未修已改成 9.9，解锁后应重算为 9.9（证明用的是新库数据且解除锁定）
-        repo.rematchSingleCourseCredit(pe.id, strictExcludeCompleted = false)
+        repo.rematchSingleCourseCredit(pe.id)
         assertEquals(9.9, db.courseDao().getById(pe.id)!!.credit)
         assertFalse(db.courseDao().getById(pe.id)!!.creditManuallyEdited)
 
@@ -182,7 +181,6 @@ class RoomEndToEndRobolectricTest {
             totalWeeks = 20,
             previewCredits = emptyMap(),
             manualCreditKeys = emptySet(),
-            strictExcludeCompleted = false,
             replaceAll = true
         )
         assertNotNull(db.courseDao().getById(otherCourseId))
@@ -265,7 +263,6 @@ class RoomEndToEndRobolectricTest {
             totalWeeks = 20,
             previewCredits = previewCredits,
             manualCreditKeys = emptySet(),
-            strictExcludeCompleted = false,
             replaceAll = true
         )
 

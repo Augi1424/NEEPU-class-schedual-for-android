@@ -97,6 +97,12 @@ fun MainApp() {
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Default.Star, contentDescription = null) },
+                        label = { Text("绩点") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { selectedTab = 4 },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("我的") }
                     )
@@ -108,6 +114,7 @@ fun MainApp() {
                 0 -> TimetableScreen(vm, launchSchedulePicker, launchPlanPicker, triggerExport, bodyModifier)
                 1 -> ScheduleScreen(vm, bodyModifier)
                 2 -> TodoScreen(vm, bodyModifier)
+                3 -> GpaScreen(vm, bodyModifier)
                 else -> SettingsScreen(vm, launchSchedulePicker, launchPlanPicker, triggerExport, bodyModifier)
             }
         }

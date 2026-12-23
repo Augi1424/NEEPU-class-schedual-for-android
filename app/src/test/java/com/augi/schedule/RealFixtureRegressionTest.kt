@@ -44,8 +44,9 @@ class RealFixtureRegressionTest {
         assertEquals(16, parsed.courses.size)
         assertEquals(27, parsed.courses.sumOf { it.slots.size })
 
-        val results = parsed.courses.associate { it.originKey to CreditMatcher.match(it, plan, CreditMatcher.Options(3, false)) }
+        val results = parsed.courses.associate { it.originKey to CreditMatcher.match(it, plan, CreditMatcher.Options(3)) }
         fun creditOf(name: String) = results[TextNorm.name(name)]?.credit
+
         assertEquals(2.0, creditOf("金工实习"))
         assertEquals(3.0, creditOf("电磁场"))
         assertEquals(2.5, creditOf("数字电子技术基础"))
@@ -79,19 +80,21 @@ class RealFixtureRegressionTest {
         assertEquals(3, parsed.courses.size)
         assertEquals(5, parsed.courses.sumOf { it.slots.size })
 
-        val results = parsed.courses.associate { it.originKey to CreditMatcher.match(it, plan, CreditMatcher.Options(1, false)) }
+        val results = parsed.courses.associate { it.originKey to CreditMatcher.match(it, plan, CreditMatcher.Options(1)) }
         assertEquals(49, parsed.courses.sumOf { c -> c.slots.sumOf { s -> s.weeks.size } })
         println("OLD_COURSES=" + parsed.courses.joinToString(" | ") { c ->
             "${c.name} slots=${c.slots.size} hrs=${c.inferredHours} credit=${results[c.originKey]?.credit} status=${results[c.originKey]?.status}"
         })
-        // 按“未修优先”规则：当年第 1 学期体育（1.0）已修，未修体育 II/III/IV 全为 0.5 → 自动给 0.5
-        assertEquals(0.5, results[TextNorm.name("体育")]?.credit)
-        assertEquals(CreditMatchStatus.AUTO_SAME_CREDIT, results[TextNorm.name("体育")]?.status)
+        // 不分已修/未修、按学期打分：第 1 学期对应体育(一) 1.0、大学英语(一) 2.0、思想道德与法治 3.0
+        assertEquals(1.0, results[TextNorm.name("体育")]?.credit)
+        assertEquals(CreditMatchStatus.AUTO_SCORED, results[TextNorm.name("体育")]?.status)
         val third = parsed.courses.first { it.name != "体育" && !it.name.contains("大学英语") }
         val thirdPlanCredits = plan.filter { TextNorm.name(it.name) == third.originKey }.map { it.credit }.toSet()
         assertTrue("第3门课（${third.name}）学分必须来自培养方案同名记录", thirdPlanCredits.contains(results[third.originKey]?.credit))
+        assertEquals(3.0, results[third.originKey]?.credit)
         val eng = parsed.courses.first { it.name.contains("大学英语") }
-        assertEquals(2.5, results[eng.originKey]?.credit)
+        assertEquals(2.0, results[eng.originKey]?.credit)
+        assertEquals(CreditMatchStatus.AUTO_SCORED, results[eng.originKey]?.status)
 
         // 模拟重导同一课表时用户手动改过的时段和学分受保护（SlotSyncPlanner + CourseSyncPlanner）
         val pe = parsed.courses.first { it.name == "体育" }

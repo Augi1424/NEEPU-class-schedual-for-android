@@ -8,14 +8,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.augi.schedule.KebiaoApp
 import com.augi.schedule.data.db.*
-import com.augi.schedule.data.repo.ScheduleImportSummary
 import com.augi.schedule.data.repo.ScheduleRepository
+import com.augi.schedule.data.repo.ScheduleImportSummary
+import com.augi.schedule.data.repo.GpaEntryDraft
 import com.augi.schedule.data.repo.SettingsStore
 import com.augi.schedule.domain.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 
 sealed interface ImportPreviewUi {
@@ -26,7 +28,6 @@ sealed interface ImportPreviewUi {
         val cohortYearText: String,
         val week1MondayText: String,
         val totalWeeksText: String,
-        val strictExcludeCompleted: Boolean,
         val replaceAll: Boolean,
         val creditText: Map<String, String>,
         val touchedCredits: Set<String>,
@@ -37,7 +38,6 @@ sealed interface ImportPreviewUi {
     data class Plan(
         val fileName: String,
         val parsed: PlanParseResult,
-        val strictExcludeCompleted: Boolean,
         val isSaving: Boolean = false
     ) : ImportPreviewUi
 }
@@ -79,6 +79,9 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val events: StateFlow<List<ScheduleEventEntity>> = repo.events
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val gpaEntries: StateFlow<List<GpaEntryEntity>> = repo.gpaEntries
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val gpaWriteMutex = kotlinx.coroutines.sync.Mutex()
 
     val selectedWeek = MutableStateFlow(1)
     private var lastAutoWeekSemesterId: Long = -1L
@@ -184,7 +187,6 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
                 val semForDates = matchedSem ?: activeSemester.value
                 val week1Text = semForDates?.week1MondayEpochDay?.let { formatEpochDay(it) } ?: ""
                 val totalWeeks = semForDates?.totalWeeks ?: 20
-                val strict = settings.strictExcludeCompleted.value
 
                 importPreview.value = buildSchedulePreview(
                     fileName = fileName,
@@ -193,7 +195,6 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
                     cohortYearText = cohort.toString(),
                     week1MondayText = week1Text,
                     totalWeeksText = totalWeeks.toString(),
-                    strict = strict,
                     replaceAll = false,
                     touched = emptySet(),
                     existingCredits = emptyMap()
@@ -212,9 +213,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         termCodeInput: String,
         cohortYearText: String,
         week1MondayText: String,
-        totalWeeksText: String,
-        strict: Boolean,
-        replaceAll: Boolean,
+        totalWeeksText: String,        replaceAll: Boolean,
         touched: Set<String>,
         existingCredits: Map<String, String>
     ): ImportPreviewUi.Schedule {
@@ -226,7 +225,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
 
         for (pc in parsed.courses) {
             val m = if (plan.isNotEmpty()) {
-                CreditMatcher.match(pc, plan, CreditMatcher.Options(relTerm, strict))
+                CreditMatcher.match(pc, plan, CreditMatcher.Options(relTerm))
             } else {
                 CreditMatchResult(
                     status = if (pc.csvCredit != null) CreditMatchStatus.AUTO_UNIQUE else CreditMatchStatus.NOT_IN_PLAN,
@@ -248,7 +247,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         }
         return ImportPreviewUi.Schedule(
             fileName, parsed, termCodeInput, cohortYearText, week1MondayText, totalWeeksText,
-            strict, replaceAll, creditText, touched, matches, false
+            replaceAll, creditText, touched, matches, false
         )
     }
 
@@ -263,7 +262,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
             val touched = cur.touchedCredits
             importPreview.value = buildSchedulePreview(
                 cur.fileName, cur.parsed, value, cur.cohortYearText, cur.week1MondayText, cur.totalWeeksText,
-                cur.strictExcludeCompleted, cur.replaceAll, touched, cur.creditText
+                cur.replaceAll, touched, cur.creditText
             )
         }
     }
@@ -273,7 +272,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         viewModelScope.launch {
             importPreview.value = buildSchedulePreview(
                 cur.fileName, cur.parsed, cur.termCodeInput, value, cur.week1MondayText, cur.totalWeeksText,
-                cur.strictExcludeCompleted, cur.replaceAll, cur.touchedCredits, cur.creditText
+                cur.replaceAll, cur.touchedCredits, cur.creditText
             )
         }
     }
@@ -291,17 +290,6 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
     fun setPreviewReplaceAll(value: Boolean) {
         val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
         importPreview.value = cur.copy(replaceAll = value)
-    }
-
-    fun setPreviewStrictExclude(value: Boolean) {
-        val cur = importPreview.value as? ImportPreviewUi.Schedule ?: return
-        settings.setStrictExcludeCompleted(value)
-        viewModelScope.launch {
-            importPreview.value = buildSchedulePreview(
-                cur.fileName, cur.parsed, cur.termCodeInput, cur.cohortYearText, cur.week1MondayText, cur.totalWeeksText,
-                value, cur.replaceAll, cur.touchedCredits, cur.creditText
-            )
-        }
     }
 
     fun setPreviewCourseCredit(originKey: String, text: String) {
@@ -323,7 +311,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         viewModelScope.launch {
             importPreview.value = buildSchedulePreview(
                 cur.fileName, cur.parsed, cur.termCodeInput, cur.cohortYearText, cur.week1MondayText, cur.totalWeeksText,
-                cur.strictExcludeCompleted, cur.replaceAll, emptySet(), emptyMap()
+                cur.replaceAll, emptySet(), emptyMap()
             )
             emitMessage("已按培养方案重新计算全部预览学分（手动修改已重置）")
         }
@@ -383,7 +371,6 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
                         totalWeeks = totalWeeks,
                         previewCredits = credits,
                         manualCreditKeys = cur.touchedCredits,
-                        strictExcludeCompleted = cur.strictExcludeCompleted,
                         replaceAll = cur.replaceAll
                     )
                     id to s
@@ -421,8 +408,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
                 }
                 importPreview.value = ImportPreviewUi.Plan(
                     fileName = fileName,
-                    parsed = parsed,
-                    strictExcludeCompleted = settings.strictExcludeCompleted.value
+                    parsed = parsed
                 )
             } catch (e: Exception) {
                 messages.emit("培养方案解析失败：${e.message ?: e.javaClass.simpleName}")
@@ -432,19 +418,13 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         }
     }
 
-    fun setPlanPreviewStrict(value: Boolean) {
-        settings.setStrictExcludeCompleted(value)
-        val cur = importPreview.value as? ImportPreviewUi.Plan ?: return
-        importPreview.value = cur.copy(strictExcludeCompleted = value)
-    }
-
     fun confirmPlanImport() {
         val cur = importPreview.value as? ImportPreviewUi.Plan ?: return
         if (cur.isSaving) return
         viewModelScope.launch {
             importPreview.value = cur.copy(isSaving = true)
             try {
-                val summary = withContext(Dispatchers.IO) { repo.commitPlanImport(cur.parsed, cur.strictExcludeCompleted) }
+                val summary = withContext(Dispatchers.IO) { repo.commitPlanImport(cur.parsed) }
                 if (cur.parsed.cohortYear != null) {
                     settings.setDefaultCohortYear(cur.parsed.cohortYear)
                 }
@@ -503,7 +483,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
     }
 
     fun deleteSlot(id: Long) = runIo { repo.deleteSlot(id) }
-    fun rematchCourseCredit(courseId: Long) = runIo { repo.rematchSingleCourseCredit(courseId, settings.strictExcludeCompleted.value) }
+    fun rematchCourseCredit(courseId: Long) = runIo { repo.rematchSingleCourseCredit(courseId) }
 
     fun saveSemester(entity: SemesterEntity) = runIo { repo.saveSemester(entity) }
     fun deleteSemester(entity: SemesterEntity) = runIo { repo.deleteSemester(entity) }
@@ -520,7 +500,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
     fun rematchCurrentSemesterCredits() {
         val sem = activeSemester.value ?: return
         runIo {
-            val (matched, unmatched) = repo.rematchSemesterCredits(sem.id, settings.strictExcludeCompleted.value)
+            val (matched, unmatched) = repo.rematchSemesterCredits(sem.id)
             emitMessage("已重算未锁定学分：$matched 门已填入，$unmatched 门暂未匹配（手动改过的学分保持不变）")
         }
     }
@@ -537,6 +517,92 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
     fun deleteTodo(entity: TodoEntity) = runIo { repo.deleteTodo(entity) }
     fun upsertEvent(entity: ScheduleEventEntity) = runIo { repo.upsertEvent(entity) }
     fun deleteEvent(entity: ScheduleEventEntity) = runIo { repo.deleteEvent(entity) }
+
+    // 培养方案学分库手动添加（仅名称必填）
+    fun addManualPlanCourse(
+        name: String,
+        creditText: String,
+        code: String,
+        hoursText: String,
+        termsText: String,
+        category: String,
+        onSaved: () -> Unit
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) { emitMessage("课程名称为必填项"); return }
+        val credit = if (creditText.isBlank()) null else GpaCalculator.parseCredit(creditText)
+        if (creditText.isNotBlank() && credit == null) { emitMessage("学分需为 0～50 的有效数字"); return }
+        val hours = if (hoursText.isBlank()) null else hoursText.trim().toDoubleOrNull()
+        if (hoursText.isNotBlank() && (hours == null || hours < 0.0 || hours > 1000.0)) { emitMessage("总学时需为 0～1000 的数字"); return }
+        viewModelScope.launch {
+            try {
+                val (m, u) = withContext(Dispatchers.IO) {
+                    repo.addManualPlanCourse(cleanName, credit, code, hours, termsText, category)
+                }
+                emitMessage("已手动添加「$cleanName」到培养方案；已刷新未锁定课程学分（$m 门有学分、$u 门暂未匹配）")
+                onSaved()
+            } catch (e: Exception) {
+                messages.emit("添加失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    // ---------- GPA 计算 ----------
+    fun addGpaDrafts(drafts: List<GpaEntryDraft>) {
+        if (drafts.isEmpty()) return
+        runIo {
+            val (added, skipped) = repo.addGpaEntries(drafts)
+            if (added > 0 && skipped > 0) emitMessage("已加入 $added 门课程，另有 $skipped 门同名已在列表中")
+            else if (added > 0) emitMessage("已加入 $added 门课程到 GPA 列表，输入绩点即可实时计算")
+            else emitMessage("所选课程已在 GPA 列表中，直接输入绩点即可")
+        }
+    }
+
+    fun addCurrentSemesterToGpa() {
+        val sem = activeSemester.value
+        if (sem == null) { emitMessage("当前还没有学期课表，可搜索培养方案或手动添加课程"); return }
+        runIo {
+            val list = repo.getCoursesForSemester(sem.id)
+            val drafts = list.map { GpaEntryDraft(it.name, it.courseCode.orEmpty(), it.credit, "本学期课表") }
+            val (added, skipped) = repo.addGpaEntries(drafts)
+            emitMessage("已从 ${sem.termCode} 加入 $added 门课程（已带匹配学分）" + if (skipped > 0) "，$skipped 门已在列表中" else "")
+        }
+    }
+
+    fun addManualGpaCourse(name: String, creditText: String, onDone: (Boolean) -> Unit) {
+        if (name.trim().isEmpty()) { emitMessage("课程名称不能为空"); return }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { repo.addGpaManualEntry(name, creditText) }
+            emitMessage(if (ok) "已手动加入「${name.trim()}」" else "同名课程已在 GPA 列表中")
+            onDone(ok)
+        }
+    }
+
+    fun updateGpaCredit(id: Long, text: String) {
+        viewModelScope.launch {
+            gpaWriteMutex.withLock { repo.updateGpaCreditText(id, text) }
+        }
+    }
+
+    fun updateGpaGradePoint(id: Long, text: String) {
+        viewModelScope.launch {
+            gpaWriteMutex.withLock { repo.updateGpaGradePointText(id, text) }
+        }
+    }
+
+    fun removeGpaEntry(e: GpaEntryEntity) = runIo { repo.deleteGpaEntry(e) }
+
+    fun clearGpaEntries() = runIo {
+        repo.clearGpaEntries()
+        emitMessage("已清空 GPA 计算列表")
+    }
+
+    fun autoFillGpaCredits() {
+        runIo {
+            val (filled, missing) = repo.autoFillMissingGpaCredits(activeSemester.value?.id, planCohortYear.value)
+            emitMessage("已自动补齐 $filled 门学分" + if (missing > 0) "，$missing 门培养方案未收录请手填" else "")
+        }
+    }
 
     companion object {
         fun factory(app: KebiaoApp): ViewModelProvider.Factory = object : ViewModelProvider.Factory {

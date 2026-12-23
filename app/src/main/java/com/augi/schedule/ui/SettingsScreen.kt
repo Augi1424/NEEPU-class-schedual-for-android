@@ -1,5 +1,6 @@
 package com.augi.schedule.ui
 
+import com.augi.schedule.domain.GpaCalculator
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,7 +43,7 @@ fun SettingsScreen(
     val planTitle by vm.planTitle.collectAsStateWithLifecycle()
     val sectionTimes by vm.sectionTimes.collectAsStateWithLifecycle()
 
-    val strictExclude by vm.settings.strictExcludeCompleted.collectAsStateWithLifecycle()
+    val themeMode by vm.settings.themeMode.collectAsStateWithLifecycle()
     val showCredits by vm.settings.showCreditsOnCard.collectAsStateWithLifecycle()
     val showWeekend by vm.settings.showWeekend.collectAsStateWithLifecycle()
     val defaultCohort by vm.settings.defaultCohortYear.collectAsStateWithLifecycle()
@@ -50,6 +51,7 @@ fun SettingsScreen(
     var query by remember { mutableStateOf("") }
     var showSemDialog by remember { mutableStateOf(false) }
     var showSectionDialog by remember { mutableStateOf(false) }
+    var showAddPlanDialog by remember { mutableStateOf(false) }
     var showRules by rememberSaveable { mutableStateOf(false) }
     var showPlanDetail by rememberSaveable { mutableStateOf(false) }
     var cohortInput by remember { mutableStateOf(defaultCohort.toString()) }
@@ -92,18 +94,13 @@ fun SettingsScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onImportPlan) { Text("导入培养方案", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { showAddPlanDialog = true }) { Text("手动添加课程", fontSize = 12.sp) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { vm.rematchCurrentSemesterCredits() }, enabled = planCourses.isNotEmpty()) {
                             Text("重算未锁定学分", fontSize = 12.sp)
                         }
-                    }
-
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text("完全排除“已修”记录", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("默认关闭：未修优先，同名全部已修才回退（兼容本学期已结课出分的课）。开启：绝不使用已修记录。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(checked = strictExclude, onCheckedChange = { vm.settings.setStrictExcludeCompleted(it) })
+                        Text("同名不分已修未修；手动添加的课程重导方案也会保留", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
                     if (showPlanDetail) {
@@ -138,8 +135,7 @@ fun SettingsScreen(
                         Text("${p.courseCode} · 学期 ${WeekCsvText(p.openTermsCsv)} · 学时 ${p.totalHours?.let { CreditFormat.format(it) } ?: "?"} · ${p.categoryGroup}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(p.credit?.let { "${CreditFormat.format(it)}分" } ?: "空", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text(if (p.completionStatus.isBlank()) "未修" else p.completionStatus, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                        Text(p.credit?.let { "${CreditFormat.format(it)}分" } ?: "学分未填", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -149,6 +145,18 @@ fun SettingsScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("2. 当前学期与显示", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("外观主题", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("SYSTEM" to "跟随系统", "LIGHT" to "亮色", "DARK" to "暗色").forEach { (modeKey, modeLabel) ->
+                            FilterChip(
+                                selected = themeMode == modeKey,
+                                onClick = { vm.settings.setThemeMode(modeKey) },
+                                label = { Text(modeLabel, fontSize = 12.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    HorizontalDivider()
                     SimpleDropdown(
                         selectedLabel = semester?.termCode ?: "无学期",
                         options = semesters.map { it.id to it.termCode },
@@ -225,11 +233,11 @@ fun SettingsScreen(
                         Text(if (showRules) "收起" else "展开", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                     }
                     if (showRules) {
-                        Text("① 优先在“未修”记录里找同名课程。", fontSize = 12.sp)
-                        Text("② 未修同名记录学分全部一样 → 视为同一门课，直接用该学分（不管课程编号不同）。", fontSize = 12.sp)
-                        Text("③ 未修学分不一样 → 按开设学期吻合（+50）与总学时吻合（相等 +40、差≤2 加 +15）打分；最高分唯一且明显领先才自动定，否则列出候选请你确认。", fontSize = 12.sp)
-                        Text("④ 同名记录全部已修（常见于前 5～10 周已结课出分的本学期课）→ 默认回退已修记录按同样规则取学分并标注“已修回退”；开启“完全排除已修”则不回退。", fontSize = 12.sp)
-                        Text("⑤ 培养方案未收录的课（如公选课/党史）学分留空，绝不编造；0.0 学分的课（如毕业教育）会正确识别为 0 而非未匹配。", fontSize = 12.sp)
+                        Text("① 不再区分“已修 / 未修”：培养方案里所有同名且学分非空的记录放在同一个候选池一起比对。", fontSize = 12.sp)
+                        Text("② 同名记录学分全部一样 → 视为同一门课，直接用该学分（哪怕课程编号不同也合并）。", fontSize = 12.sp)
+                        Text("③ 同名记录学分不同 → 按开设学期吻合（+50）与总学时吻合（相等 +40、差≤2 加 +15，实践环节不比学时）打分；最高分对应唯一学分且严格领先、得分≥50 才自动定。", fontSize = 12.sp)
+                        Text("④ 学分不同且打分拉不开差距 → 预览页标“需确认候选”，列出候选芯片与明细供你点选，也可直接改学分。", fontSize = 12.sp)
+                        Text("⑤ 培养方案未收录或学分缺失的课留空，绝不编造；可在本页点「手动添加课程」补进方案库（仅名称必填，添加后立即参与重算）。", fontSize = 12.sp)
                         Text("⑥ 手动改过或手动填写的学分默认锁定：重导课表、重导培养方案都不会覆盖；点课程详情里的“按方案重算学分”可解除锁定恢复自动。", fontSize = 12.sp)
                     }
                 }
@@ -243,7 +251,7 @@ fun SettingsScreen(
                     Text("• 纯离线：App 不声明网络权限、不联网，课表、培养方案与成绩完成情况只保存在本机数据库。", fontSize = 11.sp)
                     Text("• 本版本按你的要求暂不做提醒/推送/闹钟；待办与日程只在 App 内管理。", fontSize = 11.sp)
                     Text("• 数据保存在 App 私有空间：卸载 App 或清除应用数据会删掉课表/待办/日程。重要数据请定期用“导出 CSV”备份课表。", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                    Text("• 版本 v0.1.1 · 原生 Kotlin + Jetpack Compose + Room · minSdk 26 / targetSdk 35", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• 版本 v0.1.2 · 原生 Kotlin + Jetpack Compose + Room · minSdk 26 / targetSdk 35", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -271,6 +279,109 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showAddPlanDialog) {
+        AddPlanCourseDialog(
+            onDismiss = { showAddPlanDialog = false },
+            onSave = { name, credit, code, hours, terms, category ->
+                vm.addManualPlanCourse(name, credit, code, hours, terms, category) {
+                    showAddPlanDialog = false
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AddPlanCourseDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String, credit: String, code: String, hours: String, terms: String, category: String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var credit by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var hours by remember { mutableStateOf("") }
+    var terms by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("手动添加") }
+
+    val nameValid = name.trim().isNotEmpty()
+    val creditValid = credit.isBlank() || GpaCalculator.parseCredit(credit) != null
+    val hoursVal = hours.trim().toDoubleOrNull()
+    val hoursValid = hours.isBlank() || (hoursVal != null && hoursVal in 0.0..1000.0)
+    val termsValid = terms.isBlank() || terms.all { it.isDigit() || it == ',' || it == '，' || it == '、' || it == '-' || it == ' ' || it == '~' }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动添加培养方案课程") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("仅「课程名称」为必填项，其余都可以留空。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("课程名称 *（必填）") },
+                    placeholder = { Text("如：党史 / 公选课名称") },
+                    singleLine = true,
+                    isError = name.isNotEmpty() && !nameValid,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = credit,
+                        onValueChange = { credit = it },
+                        label = { Text("学分（选填）") },
+                        singleLine = true,
+                        isError = !creditValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = hours,
+                        onValueChange = { hours = it },
+                        label = { Text("总学时（选填）") },
+                        singleLine = true,
+                        isError = !hoursValid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (!creditValid) Text("学分请输入 0～50 的数字（可留空）", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                if (!hoursValid) Text("学时请输入 0～1000 的数字（可留空）", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = { Text("课程编号（选填）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = terms,
+                    onValueChange = { terms = it },
+                    label = { Text("开设学期（选填，如 3 或 2,4）") },
+                    singleLine = true,
+                    isError = !termsValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!termsValid) Text("开设学期只填数字和逗号，如 3 或 2,4", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("分类标签（选填）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("保存后会立即按新学分库重算未锁定课程学分（例如直接给课表里的同名课补上刚填的学分）；以后重新导入培养方案文件也不会删掉手动添加的行。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = nameValid && creditValid && hoursValid && termsValid,
+                onClick = { onSave(name, credit, code, hours, terms, category) }
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 private fun WeekCsvText(csv: String): String = WeekCodec.parseTermSet(csv).joinToString(",").ifEmpty { "-" }

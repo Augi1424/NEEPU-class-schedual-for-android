@@ -9,6 +9,7 @@ import com.augi.schedule.data.repo.SettingsStore
 class KebiaoApp : Application() {
     val database: AppDatabase by lazy {
         Room.databaseBuilder(applicationContext, AppDatabase::class.java, "kebiao.db")
+            .addMigrations(AppDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }

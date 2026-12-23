@@ -145,3 +145,18 @@ data class MetaEntity(
     @PrimaryKey val key: String,
     val value: String
 )
+
+@Entity(
+    tableName = "gpa_entries",
+    indices = [Index(value = ["ref_key"])]
+)
+data class GpaEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "ref_key") val refKey: String,
+    val name: String,
+    @ColumnInfo(name = "course_code") val courseCode: String = "",
+    @ColumnInfo(name = "credit_text") val creditText: String = "",
+    @ColumnInfo(name = "grade_point_text") val gradePointText: String = "",
+    val source: String = "",
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0
+)

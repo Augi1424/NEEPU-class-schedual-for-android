@@ -147,19 +147,19 @@ class ParserAndCreditTest {
     }
 
     @Test
-    fun creditMatchingMatchesUserRuleEndToEnd() {
+    fun creditMatchingIgnoresCompletedStatusAndMatchesEndToEnd() {
         val res = ScheduleParser.parse(Fixtures.currentLikeGrid())
-        val options = CreditMatcher.Options(relativeTerm = 3, strictExcludeCompleted = false)
+        val options = CreditMatcher.Options(relativeTerm = 3)
         val results = res.courses.associate { it.originKey to CreditMatcher.match(it, plan, options) }
 
         assertEquals(0.5, results[TextNorm.name("体育")]!!.credit)
-        assertEquals(CreditMatchStatus.AUTO_SAME_CREDIT, results[TextNorm.name("体育")]!!.status)
+        assertEquals(CreditMatchStatus.AUTO_SCORED, results[TextNorm.name("体育")]!!.status)
         assertEquals(1.5, results[TextNorm.name("C语言程序设计")]!!.credit)
         assertEquals(0.5, results[TextNorm.name("大学生职业发展与就业指导")]!!.credit)
 
-        // 全部已修但本学期在课表上：回退且不打乱学分
+        // 电路原理第 3 学期 2.5 学分（40 学时）学期+学时双吻合，打分唯一领先
         assertEquals(2.5, results[TextNorm.name("电路原理")]!!.credit)
-        assertEquals(CreditMatchStatus.COMPLETED_FALLBACK, results[TextNorm.name("电路原理")]!!.status)
+        assertEquals(CreditMatchStatus.AUTO_SCORED, results[TextNorm.name("电路原理")]!!.status)
         assertEquals(2.5, results[TextNorm.name("数字电子技术基础")]!!.credit)
         assertEquals(2.5, results[TextNorm.name("大学物理C")]!!.credit)
 
@@ -171,19 +171,33 @@ class ParserAndCreditTest {
         assertNull(results[TextNorm.name("党史")]!!.credit)
         assertEquals(CreditMatchStatus.NOT_IN_PLAN, results[TextNorm.name("党史")]!!.status)
 
-        // 额外验证大学英语、严格排除已修、真实 0 学分
+        // 大学英语第 3 学期 2.5 学期吻合胜出；描述中不再出现“已修/未修”
         val eng = ParsedCourse("大学英语", TextNorm.name("大学英语"))
         val engM = CreditMatcher.match(eng, plan, options)
         assertEquals(2.5, engM.credit)
         assertEquals("083110003", engM.representative?.courseCode)
+        assertFalse(engM.reason.contains("未修") || engM.reason.contains("已修"))
 
-        val strict = CreditMatcher.match(eng, plan, options.copy(strictExcludeCompleted = true))
-        assertEquals(2.5, strict.credit) // 大学英语仍有未修，不受 strict 影响
-        val peCourse = ParsedCourse("思想道德与法治", TextNorm.name("思想道德与法治"))
-        val peStrict = CreditMatcher.match(peCourse, plan, options.copy(strictExcludeCompleted = true))
-        assertEquals(CreditMatchStatus.ALL_COMPLETED_EXCLUDED, peStrict.status)
-        assertNull(peStrict.credit)
-        assertEquals(listOf(3.0), peStrict.candidateCredits)
+        // 即使同名记录全部标了“已修”，也完全参与匹配，不再排除或回退
+        val allCompletedCourse = ParsedCourse("思想道德与法治", TextNorm.name("思想道德与法治"))
+        val peMatch = CreditMatcher.match(allCompletedCourse, plan, options)
+        assertEquals(3.0, peMatch.credit)
+        assertEquals(CreditMatchStatus.AUTO_UNIQUE, peMatch.status)
+        assertFalse(peMatch.needsUserConfirm)
+
+        // 学期/学时更吻合的“已修”记录应当胜过“未修”记录（不再未修优先）
+        val synthetic = listOf(
+            PlanCourseDraft(name = "测试理论", credit = 2.0, openTerms = setOf(1), completionStatus = "", totalHours = 32.0, sourceRow = 1),
+            PlanCourseDraft(name = "测试理论", credit = 4.0, openTerms = setOf(3), completionStatus = "已修", totalHours = 64.0, sourceRow = 2)
+        )
+        val picked = CreditMatcher.match(
+            ParsedCourse("测试理论", TextNorm.name("测试理论"), listOf(ParsedSlot(1, 1, 2, (1..32).toSet().map { (it % 16) + 1 }.toSet()))),
+            synthetic,
+            CreditMatcher.Options(relativeTerm = 3)
+        )
+        assertEquals(CreditMatchStatus.AUTO_SCORED, picked.status)
+        assertEquals(4.0, picked.credit)
+        assertEquals(2, picked.candidates.size)
 
         val zero = CreditMatcher.match(ParsedCourse("毕业教育", TextNorm.name("毕业教育")), plan, options)
         assertEquals(0.0, zero.credit)

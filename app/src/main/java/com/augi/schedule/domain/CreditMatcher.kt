@@ -3,18 +3,17 @@ package com.augi.schedule.domain
 import java.math.BigDecimal
 
 /**
- * 学分匹配规则（严格对应需求）：
- * 1. 优先在未修（completionStatus 不以“已修”开头）池中找同名项；
- * 2. 未修同名项学分全部相同 -> 视为同一门课，直接用该学分；
- * 3. 未修学分不同 -> 按相对学期(+50)与总学时(完全相等+40，差<=2加15)打分，唯一且明显高于次高分才自动定；
- * 4. 全部同名项均已修 -> 默认回退已修池执行同样规则，并明确标注为“已修回退（本学期已结课出分可能）”；
- *    若开启 strictExcludeCompleted，则不自动回退，仅把已修学分列作手动候选供用户选择；
- * 5. 区分 null（未匹配）与真实 0.0 学分；培养方案未收录则不编造。
+ * 学分匹配规则（v0.1.2 起不再区分“已修/未修”）：
+ * 1. 培养方案中所有同名且学分非空的记录放入同一个候选池（完全忽略完成情况）；
+ * 2. 候选池学分全部相同 -> 视为同一门课，直接取该学分（同名不同编号也合并）；
+ * 3. 学分数不同 -> 按相对学期(+50)与总学时(完全相等+40，差<=2加15，实践环节不比学时)打分，
+ *    最高分对应唯一学分且严格领先、分数 >= 50 才自动定；
+ * 4. 学分不同且打分拉不开差距 -> AMBIGUOUS，预选排序第一供预览确认，并列出全部候选供手选；
+ * 5. 严格区分 null（培养方案未收录/学分缺失）与真实 0.0 学分，绝不编造学分。
  */
 object CreditMatcher {
     data class Options(
-        val relativeTerm: Int? = null,
-        val strictExcludeCompleted: Boolean = false
+        val relativeTerm: Int? = null
     )
 
     private fun creditKey(v: Double): BigDecimal = BigDecimal.valueOf(v).stripTrailingZeros()
@@ -44,128 +43,74 @@ object CreditMatcher {
         return Pair(score, exact)
     }
 
-    fun match(course: ParsedCourse, plan: List<PlanCourseDraft>, options: Options): CreditMatchResult {
+    fun match(course: ParsedCourse, plan: List<PlanCourseDraft>, options: Options = Options()): CreditMatchResult {
         val key = TextNorm.name(course.name)
-        val sameName = plan.filter { TextNorm.name(it.name) == key && it.credit != null }
-        if (sameName.isEmpty()) {
+        val pool = plan.filter { TextNorm.name(it.name) == key && it.credit != null }
+        if (pool.isEmpty()) {
             return CreditMatchResult(
                 status = CreditMatchStatus.NOT_IN_PLAN,
                 credit = null,
                 representative = null,
                 candidateCredits = emptyList(),
                 candidates = emptyList(),
-                reason = "培养方案未收录同名课程（可能是公选课或方案外课程），请手动填写学分"
+                reason = "培养方案未收录同名课程（或同名记录学分均为空），请在预览/详情手动填写，或在学分库手动添加课程与学分"
             )
         }
 
-        val uncompleted = sameName.filter { !it.isCompleted }
-        val completed = sameName.filter { it.isCompleted }
-
-        val pool: List<PlanCourseDraft>
-        val isFallback: Boolean
-        when {
-            uncompleted.isNotEmpty() -> {
-                pool = uncompleted
-                isFallback = false
-            }
-            options.strictExcludeCompleted -> {
-                val opts = completed.map { row ->
-                    val (sc, ex) = scoreRow(row, course, options.relativeTerm)
-                    CreditCandidate(row, sc, row.credit!!, ex)
-                }.sortedWith(candidateComparator())
-                return CreditMatchResult(
-                    status = CreditMatchStatus.ALL_COMPLETED_EXCLUDED,
-                    credit = null,
-                    representative = null,
-                    candidateCredits = completed.mapNotNull { it.credit }.distinctBy { creditKey(it) }.sorted(),
-                    candidates = opts,
-                    reason = "同名记录均已标“已修”，且已开启“完全排除已修记录”。未自动填入，可在下方手动选择或输入。"
-                )
-            }
-            else -> {
-                pool = completed
-                isFallback = true
-            }
-        }
-
         val distinctCredits = pool.mapNotNull { it.credit }.distinctBy { creditKey(it) }.sorted()
-        val representative = chooseRepresentative(
-            allSameName = sameName,
-            credit = null,
-            candidatesPool = pool,
-            course = course,
-            relativeTerm = options.relativeTerm,
-            preferUncompleted = !isFallback
-        )
-
-        if (distinctCredits.size == 1) {
-            val value = distinctCredits[0]
-            val rep = representative
-            val status = when {
-                isFallback -> CreditMatchStatus.COMPLETED_FALLBACK
-                pool.size > 1 -> CreditMatchStatus.AUTO_SAME_CREDIT
-                else -> CreditMatchStatus.AUTO_UNIQUE
-            }
-            val reason = when {
-                isFallback && pool.size > 1 -> "同名已修项学分均为 ${CreditFormat.format(value)}，按同一学分参考填入（同名课程均已修，可能为本学期早结课已出分）"
-                isFallback -> "同名项均已修，唯一学分 ${CreditFormat.format(value)}，参考填入（该课可能已提前结课出分）"
-                pool.size > 1 -> "未修同名记录共 ${pool.size} 条、学分均为 ${CreditFormat.format(value)}，按同一门课处理"
-                else -> "培养方案唯一未修同名项（第${pTermText(rep?.openTerms)}学期，${CreditFormat.format(value)} 学分）"
-            }
-            val candidates = pool.map { row ->
-                val (sc, ex) = scoreRow(row, course, options.relativeTerm)
-                CreditCandidate(row, sc, value, ex)
-            }
-            return CreditMatchResult(status, value, rep, listOf(value), candidates, reason)
-        }
-
-        // 学分不唯一：打分
-        val scored = pool.map { row ->
+        val candidatesAll = pool.map { row ->
             val (sc, ex) = scoreRow(row, course, options.relativeTerm)
             CreditCandidate(row, sc, row.credit!!, ex)
         }.sortedWith(candidateComparator())
 
-        val topScore = scored.first().score
-        val topCandidates = scored.filter { it.score == topScore }
+        if (distinctCredits.size == 1) {
+            val value = distinctCredits[0]
+            val rep = chooseRepresentative(pool, value, course, options.relativeTerm)
+            val status = if (pool.size > 1) CreditMatchStatus.AUTO_SAME_CREDIT else CreditMatchStatus.AUTO_UNIQUE
+            val reason = if (pool.size > 1) {
+                "同名记录共 ${pool.size} 条、学分均为 ${CreditFormat.format(value)}，按同一门课处理"
+            } else {
+                "培养方案唯一同名项（第${pTermText(rep?.openTerms)}学期，${CreditFormat.format(value)} 学分）"
+            }
+            return CreditMatchResult(status, value, rep, listOf(value), candidatesAll, reason)
+        }
+
+        val topScore = candidatesAll.first().score
+        val topCandidates = candidatesAll.filter { it.score == topScore }
         val topCreditKeys = topCandidates.map { creditKey(it.creditValue) }.toSet()
-        val nextLowerScore = scored.firstOrNull { it.score < topScore }?.score
+        val nextLowerScore = candidatesAll.firstOrNull { it.score < topScore }?.score
 
         val canAuto = topCreditKeys.size == 1 && topScore > (nextLowerScore ?: Int.MIN_VALUE) && topScore >= 50
         if (canAuto) {
             val bestCredit = topCandidates.first().creditValue
-            val rep = chooseRepresentative(sameName, bestCredit, pool, course, options.relativeTerm, !isFallback)
-            val status = if (isFallback) CreditMatchStatus.COMPLETED_FALLBACK else CreditMatchStatus.AUTO_SCORED
+            val rep = chooseRepresentative(pool, bestCredit, course, options.relativeTerm)
             val reason = buildString {
-                if (isFallback) append("同名项均已修（可能本学期已结课出分），已回退已修记录：")
-                else append("未修同名候选学分不同，已按规则匹配：")
+                append("同名候选学分不同，已按规则打分匹配：")
                 append(describeCandidate(topCandidates.first(), options.relativeTerm, course.inferredHours))
                 append("；其余可选学分 ${distinctCredits.joinToString(" / ") { CreditFormat.format(it) }}")
             }
             return CreditMatchResult(
-                status = status,
+                status = CreditMatchStatus.AUTO_SCORED,
                 credit = bestCredit,
                 representative = rep,
                 candidateCredits = distinctCredits,
-                candidates = scored,
+                candidates = candidatesAll,
                 reason = reason
             )
         }
 
-        // 无法可靠唯一判定：预选最高分，但要求用户在预览确认
-        val suggested = scored.first()
-        val rep = chooseRepresentative(sameName, suggested.creditValue, pool, course, options.relativeTerm, !isFallback)
+        val suggested = candidatesAll.first()
+        val rep = chooseRepresentative(pool, suggested.creditValue, course, options.relativeTerm)
         val reason = buildString {
-            if (isFallback) append("同名已修记录学分不同且分数接近；")
-            else append("未修同名记录存在多种学分且无法唯一判定；")
-            append("已预选 ${CreditFormat.format(suggested.creditValue)}，请核对。可选：")
-            append(scored.take(4).joinToString("；") { describeCandidate(it, options.relativeTerm, course.inferredHours) })
+            append("同名记录存在多种学分且无法唯一判定；已预选 ${CreditFormat.format(suggested.creditValue)}，请核对。可选：")
+            append(candidatesAll.take(4).joinToString("；") { describeCandidate(it, options.relativeTerm, course.inferredHours) })
         }
         return CreditMatchResult(
             status = CreditMatchStatus.AMBIGUOUS,
             credit = suggested.creditValue,
             representative = rep,
             candidateCredits = distinctCredits,
-            candidates = scored,
+            candidates = candidatesAll,
             reason = reason
         )
     }
@@ -176,21 +121,18 @@ object CreditMatcher {
             .thenBy { c -> c.planCourse.sourceRow }
 
     private fun chooseRepresentative(
-        allSameName: List<PlanCourseDraft>,
-        credit: Double?,
         candidatesPool: List<PlanCourseDraft>,
+        credit: Double?,
         course: ParsedCourse,
-        relativeTerm: Int?,
-        preferUncompleted: Boolean
+        relativeTerm: Int?
     ): PlanCourseDraft? {
         val pool = if (credit != null) {
-            allSameName.filter { it.credit != null && creditKey(it.credit) == creditKey(credit) }
+            candidatesPool.filter { it.credit != null && creditKey(it.credit) == creditKey(credit) }
         } else candidatesPool
         if (pool.isEmpty()) return null
         return pool.maxWithOrNull(
             compareBy<PlanCourseDraft> { p ->
                 var s = 0
-                if (p.isCompleted != preferUncompleted) s += 0 else s += 8
                 if (relativeTerm != null && relativeTerm in p.openTerms) s += 20
                 if (hoursMatchExact(p, course)) s += 10
                 s
@@ -202,11 +144,11 @@ object CreditMatcher {
         val p = c.planCourse
         val parts = mutableListOf<String>()
         parts.add("${CreditFormat.format(c.creditValue)}学分")
+        if (p.courseCode.isNotBlank()) parts.add("编号${p.courseCode}")
         if (p.openTerms.isNotEmpty()) parts.add("学期${p.openTerms.joinToString(",")}")
         if (p.totalHours != null && !isPracticeRow(p)) {
             parts.add("学时${CreditFormat.format(p.totalHours)}" + if (kotlin.math.abs(p.totalHours - inferredHours) < 1e-6) "(吻合)" else "")
         }
-        if (p.isCompleted) parts.add("已修") else parts.add("未修")
         if (relativeTerm != null && relativeTerm in p.openTerms) parts.add("学期吻合")
         return parts.joinToString("·")
     }

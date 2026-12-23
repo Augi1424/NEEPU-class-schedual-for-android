@@ -43,10 +43,10 @@ interface SemesterDao {
 
 @Dao
 interface PlanCourseDao {
-    @Query("SELECT * FROM plan_courses ORDER BY source_row ASC")
+    @Query("SELECT * FROM plan_courses ORDER BY CASE WHEN source_row < 0 THEN 1 ELSE 0 END ASC, source_row ASC, id ASC")
     fun observeAll(): Flow<List<PlanCourseEntity>>
 
-    @Query("SELECT * FROM plan_courses ORDER BY source_row ASC")
+    @Query("SELECT * FROM plan_courses ORDER BY CASE WHEN source_row < 0 THEN 1 ELSE 0 END ASC, source_row ASC, id ASC")
     suspend fun getAll(): List<PlanCourseEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -156,4 +156,37 @@ interface ScheduleEventDao {
 
     @Delete
     suspend fun delete(entity: ScheduleEventEntity)
+}
+
+@Dao
+interface GpaDao {
+    @Query("SELECT * FROM gpa_entries ORDER BY sort_order ASC, id ASC")
+    fun observeAll(): Flow<List<GpaEntryEntity>>
+
+    @Query("SELECT * FROM gpa_entries ORDER BY sort_order ASC, id ASC")
+    suspend fun getAll(): List<GpaEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: GpaEntryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<GpaEntryEntity>)
+
+    @Delete
+    suspend fun delete(entity: GpaEntryEntity)
+
+    @Query("DELETE FROM gpa_entries")
+    suspend fun deleteAll()
+
+    @Query("SELECT COALESCE(MAX(sort_order), 0) FROM gpa_entries")
+    suspend fun maxSortOrder(): Int
+
+    @Query("SELECT * FROM gpa_entries WHERE ref_key = :refKey LIMIT 1")
+    suspend fun findByRefKey(refKey: String): GpaEntryEntity?
+
+    @Query("UPDATE gpa_entries SET credit_text = :text WHERE id = :id")
+    suspend fun updateCreditText(id: Long, text: String)
+
+    @Query("UPDATE gpa_entries SET grade_point_text = :text WHERE id = :id")
+    suspend fun updateGradePointText(id: Long, text: String)
 }
