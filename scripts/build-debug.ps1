@@ -48,8 +48,11 @@ if ($LASTEXITCODE -ne 0) { throw "Gradle build failed ($LASTEXITCODE)" }
 $builtApk = Join-Path $workDir "app\build\outputs\apk\debug\app-debug.apk"
 if (-not (Test-Path $builtApk)) { throw "APK not found: $builtApk" }
 
-# 同步回项目目录方便查找
-$destRootApk = Join-Path $root "我的课表-v0.1.0.apk"
+# 同步回项目目录方便查找（APK 文件名跟随 build.gradle.kts 中的 versionName）
+$gradleBuildText = Get-Content -LiteralPath (Join-Path $root "app\build.gradle.kts") -Raw
+$vm = [regex]::Match($gradleBuildText, 'versionName\s*=\s*"([^"]+)"')
+$versionName = if ($vm.Success) { $vm.Groups[1].Value } else { "debug" }
+$destRootApk = Join-Path $root "我的课表-v$versionName.apk"
 $destStdApkDir = Join-Path $root "app\build\outputs\apk\debug"
 if (-not (Test-Path $destStdApkDir)) { New-Item -ItemType Directory -Path $destStdApkDir -Force | Out-Null }
 Copy-Item -LiteralPath $builtApk -Destination (Join-Path $destStdApkDir "app-debug.apk") -Force

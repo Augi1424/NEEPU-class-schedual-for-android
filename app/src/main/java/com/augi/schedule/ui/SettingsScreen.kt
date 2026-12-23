@@ -5,8 +5,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,7 +50,8 @@ fun SettingsScreen(
     var query by remember { mutableStateOf("") }
     var showSemDialog by remember { mutableStateOf(false) }
     var showSectionDialog by remember { mutableStateOf(false) }
-    var showRules by remember { mutableStateOf(false) }
+    var showRules by rememberSaveable { mutableStateOf(false) }
+    var showPlanDetail by rememberSaveable { mutableStateOf(false) }
     var cohortInput by remember { mutableStateOf(defaultCohort.toString()) }
 
     LaunchedEffect(defaultCohort) { cohortInput = defaultCohort.toString() }
@@ -69,14 +74,20 @@ fun SettingsScreen(
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("1. 培养方案学分库", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    if (planCourses.isEmpty()) {
-                        Text("尚未导入培养方案。导入后会自动给未匹配学分的课程补上学分。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        Text("已保存 ${planCourses.size} 条课程明细", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            "${planTitle.orEmpty().take(30)}${if (planCohortYear != null) " · ${planCohortYear}级" else ""}",
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    // 标题行始终可点击展开/收起；默认折叠，隐藏学分导入后的全部展示内容
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { showPlanDetail = !showPlanDetail },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("1. 培养方案学分库", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text(if (planCourses.isEmpty()) "未导入" else "${planCourses.size}条", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (showPlanDetail) "收起" else "展开", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        Icon(
+                            imageVector = if (showPlanDetail) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (showPlanDetail) "收起学分库展示" else "展开学分库展示",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -95,21 +106,31 @@ fun SettingsScreen(
                         Switch(checked = strictExclude, onCheckedChange = { vm.settings.setStrictExcludeCompleted(it) })
                     }
 
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = { Text("搜索培养方案课程名/编号核对学分") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (planCourses.isNotEmpty()) {
-                        Text("匹配到 ${if (query.isBlank()) planCourses.size else "（显示前 ${filteredPlan.size} 条）"}，逐条如下：", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (showPlanDetail) {
+                        HorizontalDivider()
+                        if (planCourses.isEmpty()) {
+                            Text("尚未导入培养方案。导入后会自动给未匹配学分的课程补上学分。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Text("已保存 ${planCourses.size} 条课程明细", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "${planTitle.orEmpty().take(30)}${if (planCohortYear != null) " · ${planCohortYear}级" else ""}",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = { Text("搜索培养方案课程名/编号核对学分") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text("匹配到 ${if (query.isBlank()) planCourses.size else "（显示前 ${filteredPlan.size} 条）"}，逐条如下：", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
         }
 
-        items(filteredPlan, key = { "plan_${it.id}" }) { p ->
+        items(if (showPlanDetail) filteredPlan else emptyList(), key = { "plan_${it.id}" }) { p ->
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -222,7 +243,7 @@ fun SettingsScreen(
                     Text("• 纯离线：App 不声明网络权限、不联网，课表、培养方案与成绩完成情况只保存在本机数据库。", fontSize = 11.sp)
                     Text("• 本版本按你的要求暂不做提醒/推送/闹钟；待办与日程只在 App 内管理。", fontSize = 11.sp)
                     Text("• 数据保存在 App 私有空间：卸载 App 或清除应用数据会删掉课表/待办/日程。重要数据请定期用“导出 CSV”备份课表。", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                    Text("• 版本 v0.1.0 · 原生 Kotlin + Jetpack Compose + Room · minSdk 26 / targetSdk 35", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• 版本 v0.1.1 · 原生 Kotlin + Jetpack Compose + Room · minSdk 26 / targetSdk 35", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

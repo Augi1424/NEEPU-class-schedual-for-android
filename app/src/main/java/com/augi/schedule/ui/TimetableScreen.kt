@@ -1,6 +1,7 @@
 package com.augi.schedule.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -11,10 +12,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +61,7 @@ fun TimetableScreen(
     var editingCourse by remember { mutableStateOf<CourseEntity?>(null) }
     var showCreateCourse by remember { mutableStateOf(false) }
     var slotDialogState by remember { mutableStateOf<SlotDialogArgs?>(null) }
+    var practiceExpanded by rememberSaveable(semester?.id) { mutableStateOf(false) }
 
     val totalWeeks = semester?.totalWeeks ?: 20
     val visibleDays = if (showWeekend) (1..7).toList() else (1..5).toList()
@@ -145,35 +151,69 @@ fun TimetableScreen(
             }
         }
 
-        // 本周集中实践（时间待定）
+        // 本周集中实践（时间未固定）：默认折叠为一行简要摘要，点按展开/收起
         val weekUnscheduled = courses.filter { selectedWeek in WeekCodec.decode(it.unscheduledWeeksCsv) }
         if (weekUnscheduled.isNotEmpty()) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f))
             ) {
-                Column(Modifier.padding(10.dp)) {
-                    Text("本周集中实践（时间未固定）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    weekUnscheduled.forEach { c ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                val creditTxt = if (c.credit != null) "${CreditFormat.format(c.credit)}学分" else "学分未填"
-                                Text(c.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                val teacher = c.defaultTeacher ?: "教师未标"
-                                val weeksText = WeekCodec.formatRanges(WeekCodec.decode(c.unscheduledWeeksCsv))
-                                Text("$creditTxt · $teacher · ${weeksText}周", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            TextButton(onClick = {
-                                slotDialogState = SlotDialogArgs(
-                                    courseId = c.id,
-                                    initial = null,
-                                    prefillWeeks = WeekCodec.formatRanges(WeekCodec.decode(c.unscheduledWeeksCsv), ","),
-                                    clearUnscheduledOnSave = true
+                Column(if (practiceExpanded) Modifier.padding(10.dp) else Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { practiceExpanded = !practiceExpanded },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "本周集中实践 · ${weekUnscheduled.size}项（时间未固定）",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (practiceExpanded) 13.sp else 12.sp
+                            )
+                            if (!practiceExpanded) {
+                                val brief = weekUnscheduled.joinToString("、") { c ->
+                                    val creditTxt = c.credit?.let { "${CreditFormat.format(it)}分" } ?: "学分?"
+                                    "${c.name}($creditTxt)"
+                                }
+                                Text(
+                                    brief,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            }) { Text("补固定时段", fontSize = 12.sp) }
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (practiceExpanded) "收起" else "展开", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                        Icon(
+                            imageVector = if (practiceExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (practiceExpanded) "收起集中实践" else "展开集中实践",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (practiceExpanded) {
+                        weekUnscheduled.forEach { c ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    val creditTxt = if (c.credit != null) "${CreditFormat.format(c.credit)}学分" else "学分未填"
+                                    Text(c.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                    val teacher = c.defaultTeacher ?: "教师未标"
+                                    val weeksText = WeekCodec.formatRanges(WeekCodec.decode(c.unscheduledWeeksCsv))
+                                    Text("$creditTxt · $teacher · ${weeksText}周", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                TextButton(onClick = {
+                                    slotDialogState = SlotDialogArgs(
+                                        courseId = c.id,
+                                        initial = null,
+                                        prefillWeeks = WeekCodec.formatRanges(WeekCodec.decode(c.unscheduledWeeksCsv), ","),
+                                        clearUnscheduledOnSave = true
+                                    )
+                                }) { Text("补固定时段", fontSize = 12.sp) }
+                            }
                         }
                     }
                 }
@@ -215,8 +255,42 @@ fun TimetableScreen(
 
             val today = LocalDate.now()
             val todayDayOfWeek = today.dayOfWeek.value
+            val latestSelectedWeek by rememberUpdatedState(selectedWeek)
+            val haptics = LocalHapticFeedback.current
+            val swipeDensity = LocalDensity.current
 
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            // 左右滑动切换周次：左滑下一周、右滑上一周；只认水平方向位移，不干扰上下滚动与点击卡片
+            val gridSwipeModifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .pointerInput(semester?.id, totalWeeks) {
+                    val thresholdPx = minOf(size.width * 0.2f, with(swipeDensity) { 56.dp.toPx() })
+                    var dragX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragX = 0f },
+                        onDragCancel = { dragX = 0f },
+                        onDragEnd = {
+                            val cur = latestSelectedWeek
+                            val target = ScheduleLogic.weekAfterHorizontalSwipe(
+                                currentWeek = cur,
+                                totalWeeks = totalWeeks,
+                                totalDragX = dragX,
+                                thresholdPx = thresholdPx
+                            )
+                            if (target != cur) {
+                                vm.selectedWeek.value = target
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            dragX = 0f
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            dragX += dragAmount
+                        }
+                    )
+                }
+
+            BoxWithConstraints(modifier = gridSwipeModifier) {
                 val density = LocalDensity.current
                 val totalPx = constraints.maxWidth
                 val axisPx = with(density) { axisWidth.toPx() }.roundToInt()

@@ -60,6 +60,26 @@ object ScheduleLogic {
     fun defaultTotalWeeks(coursesWeeks: Iterable<Int>, base: Int = 20): Int =
         maxOf(base, coursesWeeks.maxOrNull() ?: 1).coerceAtMost(40)
 
+    /**
+     * 根据一次水平滑动的累计位移计算目标教学周：左滑（位移为负）下一周，右滑（位移为正）上一周。
+     * 未达触发阈值不切换；结果限制在 1..totalWeeks，单次手势最多切换一周。
+     */
+    fun weekAfterHorizontalSwipe(
+        currentWeek: Int,
+        totalWeeks: Int,
+        totalDragX: Float,
+        thresholdPx: Float
+    ): Int {
+        val maxWeek = totalWeeks.coerceAtLeast(1)
+        val cur = currentWeek.coerceIn(1, maxWeek)
+        if (thresholdPx <= 0f) return cur
+        return when {
+            totalDragX <= -thresholdPx -> (cur + 1).coerceAtMost(maxWeek)
+            totalDragX >= thresholdPx -> (cur - 1).coerceAtLeast(1)
+            else -> cur
+        }
+    }
+
     fun epochMillis(date: LocalDate, minuteOfDay: Int, zoneOffsetSeconds: Int = 0): Long {
         // 纯日期时间算术（按本地日历偏移后的 UTC 毫秒，用于跨日期时间段冲突比较）
         val ldt = LocalDateTime.of(date, LocalTime.of(minuteOfDay / 60, minuteOfDay % 60))
