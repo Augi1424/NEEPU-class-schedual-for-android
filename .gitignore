@@ -22,3 +22,7 @@ build/
 *.xls
 *.xlsx
 /private_fixtures/
+
+# 个人导出的课表 CSV 默认忽略（templates/ 下的模板除外）
+*.csv
+!templates/*.csv

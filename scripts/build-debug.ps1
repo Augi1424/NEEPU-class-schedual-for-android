@@ -1,42 +1,42 @@
 ﻿param(
-    [string]$JdkHome = "C:\Users\YourName\AppData\Local\Programs\jdk-17",
-    [string]$SdkDir = "C:\Users\YourName\AppData\Local\Android\Sdk",
+    [string]$JdkHome = $env:JAVA_HOME,
+    [string]$SdkDir = $env:ANDROID_HOME,
     [string]$AsciiBuildDir = "C:\kebiao-build"
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-if (Test-Path $JdkHome) { $env:JAVA_HOME = $JdkHome }
-$env:ANDROID_HOME = $SdkDir
+if (-not $SdkDir) { $SdkDir = $env:ANDROID_SDK_ROOT }
+if (-not $SdkDir) {
+    $propsFile = Join-Path $root "local.properties"
+    if (Test-Path $propsFile) {
+        $line = Get-Content -LiteralPath $propsFile | Where-Object { $_ -match '^\s*sdk\.dir\s*=' } | Select-Object -First 1
+        if ($line) { $SdkDir = ($line -replace '^\s*sdk\.dir\s*=\s*', '').Trim() }
+    }
+}
+if (-not $SdkDir -and -not (Test-Path (Join-Path $root "local.properties"))) {
+    throw "未找到 Android SDK 路径：请设置环境变量 ANDROID_HOME，或传入 -SdkDir，或在项目根目录创建 local.properties 写入 sdk.dir。"
+}
+if ($JdkHome -and (Test-Path $JdkHome)) { $env:JAVA_HOME = $JdkHome }
+if ($SdkDir) { $env:ANDROID_HOME = $SdkDir }
 
-# Windows 下中文工程路径会导致测试类加载失败，自动切到纯英文目录构建
+# Windows 下中文工程路径可能导致单测类加载失败，自动镜像到纯英文目录构建（排除 .git 与个人表格）
 $workDir = $root
 if ($root -match '[^\x00-\x7F]') {
     $workDir = $AsciiBuildDir
-    Write-Host "工程路径含中文，自动在纯英文目录构建：$workDir" -ForegroundColor Yellow
-    if (-not (Test-Path $workDir)) { New-Item -ItemType Directory -Path $workDir | Out-Null }
-
-    $excludeDirs = @('build', '.gradle', '.kotlin', '.idea')
-    Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object {
-        $rel = $_.FullName.Substring($root.Length).TrimStart('\')
-        $parts = $rel -split '\\'
-        -not ($parts | Where-Object { $excludeDirs -contains $_ }) -and
-        $_.Name -ne 'local.properties' -and
-        $_.Extension -notin @('.xls', '.xlsx', '.apk')
-    } | ForEach-Object {
-        $rel = $_.FullName.Substring($root.Length).TrimStart('\')
-        $target = Join-Path $workDir $rel
-        $parent = Split-Path $target
-        if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-        Copy-Item -LiteralPath $_.FullName -Destination $target -Force
-    }
+    Write-Host "工程路径含中文，自动镜像到纯英文目录构建：$workDir" -ForegroundColor Yellow
+    robocopy $root $workDir /E /XD build .gradle .kotlin .idea .git /XF local.properties *.xls *.xlsx *.apk *.zip | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "源码镜像失败 (robocopy exit code: $LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
 }
 
-$sdkForProps = ($SdkDir -replace '\\', '/')
-Set-Content -LiteralPath (Join-Path $workDir "local.properties") -Value "sdk.dir=$sdkForProps" -Encoding ASCII
+if ($SdkDir) {
+    $sdkForProps = ($SdkDir -replace '\\', '/')
+    Set-Content -LiteralPath (Join-Path $workDir "local.properties") -Value "sdk.dir=$sdkForProps" -Encoding ASCII
+}
 
-$localGradle = "C:\Users\YourName\AppData\Local\Programs\gradle-8.9\bin\gradle.bat"
-$gradleExe = if (Test-Path $localGradle) { $localGradle } else { Join-Path $workDir "gradlew.bat" }
+$gradleCmd = Get-Command gradle -ErrorAction SilentlyContinue
+$gradleExe = if ($gradleCmd) { $gradleCmd.Source } else { Join-Path $workDir "gradlew.bat" }
 
 Write-Host "JAVA_HOME = $env:JAVA_HOME" -ForegroundColor Cyan
 Write-Host "使用构建器：$gradleExe" -ForegroundColor Cyan

@@ -1,20 +1,34 @@
-# class-schedual-for-android
+# 我的课表（KebiaoApp）
 
-A course management application
+面向 **东北电力大学** 教务系统与学校企业微信课表格式的 Android 原生离线个人课表 App。
 
-仓库地址：https://github.com/Augi1424/class-schedual-for-android
+> 仓库地址：https://github.com/Augi1424/class-schedual-for-android
+
+## 适用说明（东北电力大学校内自用）
+
+- **定位**：本项目是**面向东北电力大学教务系统与学校企业微信导出的课表、培养方案格式**开发的安卓个人课表 App，**主要供本人及东北电力大学校友自用与学习交流**。
+- **格式兼容性**：目前课表与培养方案解析规则主要按东电现行导出模板适配；教务处网页端导出的其他格式（如 `.xlsx`、网页表格改后缀的 `.xls`、不同列名模板）以及外校格式**暂不保证直接兼容**。通用性适配规划见 [Issue #1](https://github.com/Augi1424/class-schedual-for-android/issues/1)。
+- **非官方声明**：本项目为个人独立开发的**非官方工具**，与东北电力大学教务处及学校官方无任何隶属、授权或背书关系；“东北电力大学”字样仅用于说明所适配的数据格式来源。课程安排、学分与成绩信息请以学校官方教务系统为准。
+- **纯离线与隐私**：本 App 不联网、不注册账号、不申请任何系统权限，所有数据只保存在使用者手机本地；本仓库不包含任何使用者的真实教务表格，也请不要将自己的课表或成绩表上传到公开 Issue 或提交进仓库。
 
 ---
 
-# 我的课表（KebiaoApp）v0.1.2
+## 项目概览（v0.1.2）
 
-给 augi 做的安卓原生个人课表 App：**Kotlin + Jetpack Compose + Room + 纯离线**。
-不联网、不申请任何系统权限、不做系统通知/闹钟提醒（按你的要求砍掉提醒）。
+安卓原生个人课表 App：**Kotlin + Jetpack Compose + Room + 纯离线**。不联网、不申请任何系统权限、不含课程提醒/推送通知/闹钟（日程与待办仅在 App 内查看管理）。
 
 - 包名：`com.augi.schedule`　版本：`0.1.2`（versionCode 3）
-- 兼容范围：`minSdk 26`（Android 8.0）～ `targetSdk 35`（Android 15），你的 **vivo X200s（Android 17）向下兼容，可直接安装**
+- 兼容范围：`minSdk 26`（Android 8.0）～ `targetSdk 35`（Android 15），已实机验证机型 **vivo X200s（Android 17）**；其他品牌 Android 8.0+ 安卓手机同样可安装（华为纯血鸿蒙 HarmonyOS NEXT 不支持 APK）
 - 五大页面：**课表 / 日程 / 待办 / 绩点 / 我的**
 - 开源协议：MIT（见 `LICENSE`）
+- `使用说明.md` 与本文档内容保持一致
+
+### 当前已知格式限制（校友导入前先看一眼）
+
+- **课表来源建议**：优先从**学校企业微信**同一入口导出 `.xls` 课表和「培养方案及完成情况」表，模板与本 App 最匹配。
+- **`.xlsx` 与网页假 `.xls`**：暂时需要用 Excel / WPS 打开后**另存为标准 `.xls` 或逗号分隔的 `.csv`** 再导入。
+- **多 Sheet 工作簿**：目前只读取识别度最高的一个分页，若必修、选修拆在不同分页请合并到一个分页后再导。
+- 以上通用性改进统一收在 [Issue #1](https://github.com/Augi1424/class-schedual-for-android/issues/1)，在专门的工作分支 `feat/import-format-generalizability` 跟踪，未进入当前版本。
 
 ---
 
@@ -45,14 +59,14 @@ A course management application
 
 ---
 
-## 一、安装与覆盖升级到 vivo X200s
+## 一、安装与覆盖升级
 
-1. 把 `我的课表-v0.1.2.apk`（或纯英文文件名副本 `kebiao-v0.1.2.apk`，内容完全相同）传到手机。
-   - **推荐**：数据线拷贝、vivo 互传、或手机浏览器/网盘直接下载。
+1. 从本仓库 **Releases** 页面下载最新版的 `.apk` 安装包（如 `kebiao-v0.1.2.apk`；纯英文文件名是为了避免 GitHub 上传时吞掉中文字符，内容与 `我的课表-v0.1.2.apk` 完全相同）。
+   - **下载提醒**：GitHub Release 底部的 `Source code (zip / tar.gz)` 是源码压缩包，**不要下源码包安装**，请下 Assets 里以 `.apk` 结尾的文件。
    - **避坑**：如果用微信/QQ“文件”发到手机，部分版本会把 APK 改名成 `xxx.apk.1` 导致点不开。遇到这种情况，在手机「文件管理」里长按该文件 → 重命名，去掉末尾 `.1` 变回 `.apk` 再点。
 2. 直接点击 APK 覆盖安装（与 v0.1.0 / v0.1.1 同一个签名证书，SHA-256 `c2787a6f...f6bce`），**不要先卸载旧版**，原有课表、手动修改、待办、日程都会保留并自动完成数据库 1→2 迁移。
-3. 若 GitHub Release 上传 APK 时文件名含中文被网页吞成 `-v0.1.2.apk`，直接上传纯英文名 `kebiao-v0.1.2.apk` 就不会丢名字。
-4. vivo 安装器可能提示“个人签名 / 未上架应用风险检测”：本包本地签名、零系统权限、不联网，选「继续安装 / 仍要安装」即可。
+3. 部分国产手机系统（如 vivo、小米、OPPO 等）安装器可能提示“个人签名 / 未上架应用风险检测”：本包为开发者本地 debug 签名、零系统权限、不联网，选择「继续安装 / 仍要安装」即可。
+4. **签名冲突提示**：如果你手机上已经装过别人电脑编译的同名 App，签名不同会导致无法直接覆盖安装，需先卸载（会清空本机数据，卸载前请先导出 CSV 备份课表）。
 
 ---
 
@@ -97,7 +111,7 @@ A course management application
 4. **严格区分空与 0**：真实 `0.0` 学分（如毕业教育）正确识别为 0；培养方案未收录（`NOT_IN_PLAN`）或同名记录学分全空时学分留 `null`，绝不编造。
 5. **手动锁定保护**：手动改过/填过的学分打上锁（`creditManuallyEdited = true`），重导课表、重导培养方案、点“重算未锁定学分”都不会覆盖。想恢复自动：点该课程详情里的 **「按方案重算学分」** 解锁重算。
 
-### 实测真实文件结果（你的三份 `.xls`）
+### 东电真实文件回归结果（脱敏汇总，仓库不含原件）
 - **大二上 `2026-2027-1`（第 3 学期）**：16 门课 27 个固定时段全部识别；15 门课学分在新规则下依然 **100% 正确且与 v0.1.1 一致**（电路原理 2.5、数电 2.5、大物C 2.5、大英 2.5、马原 3.0、电磁场 3.0、体育 0.5、金工 2.0、信号与系统(B) 2.5 等），`党史` 培养方案未收录保持留空（手动添加后即自动补上）。
 - **大一上 `2025-2026-1`（第 1 学期）**：3 门课 5 个固定时段、展开 49 次课；取消“未修优先”后按第 1 学期匹配，自动得到 **体育 1.0（体育 I）、大学英语 2.0（大学英语 I）、思想道德与法治 3.0**，比旧版把大一课错填成高学期学分的 0.5/2.5 更符合实际。
 
@@ -162,43 +176,46 @@ A course management application
 
 ---
 
-## 十、已在 Windows 本机实测通过的验证结果（v0.1.2）
+## 十、测试与验证结果（v0.1.2）
 
-本工程已在你的 Windows 电脑上用真实文件跑通：**30 个自动化测试全部通过（30/30，0 失败、0 跳过）**，并用本机 JDK 17 + Gradle 8.9 + Android SDK 35 编译出 `我的课表-v0.1.2.apk`：
+本工程在 Windows 上用东电真实导出文件跑通：**30 个自动化测试全部通过（30/30，0 失败、0 跳过）**：
 
 1. 周次编解码、单双周、CSV 引号与编码、重导合并与时间冲突纯逻辑测试
-2. 课表与培养方案解析、同学分合并、**不分已修/未修单池匹配**（含“已修记录学期/学时吻合时胜过未修记录”“全标已修仍正常匹配”断言）、真实 0 学分区分、CSV 往返测试
-3. GPA 纯计算测试（加权公式、未填默认不计/按 0 计切换、0 学分防除零、只填绩点缺学分不出假 GPA、超范围输入拦截）
+2. 课表与培养方案解析、同学分合并、**不分已修/未修单池匹配**、真实 0 学分区分、CSV 往返测试
+3. GPA 纯计算测试（加权公式、未填默认不计/按 0 计切换、0 学分防除零、超范围输入拦截）
 4. 真实二进制 OLE2 `.xls` 全链路测试（JXL 读合并单元格、HTML 伪装 `.xls` 拦截、`.xlsx` 改后缀拦截、GBK CSV 解码）
-5. Robolectric 真实 SQLite / Room 事务测试（学分锁定保护、手动时段保留、外键级联、GPA 去重与单字段更新、手动添加培养方案课程立即联动补学分且重导方案不丢）
-6. **Room `Migration(1,2)` 真实迁移测试**：先建 v1 库（删除新表、置 `user_version=1` 并写入学期/待办/方案数据），再用带迁移的数据库打开，验证 Room 严格表结构校验通过、旧数据零丢失、GPA 新表可正常读写
-7. **3 个直接读取真实 `.xls` 原件的回归测试**（培养方案 130 条/编号前导 0/毕业教育 0 学分；本学期 16 门/27 时段/15 门精确学分/党史留空；大一旧课表 3 门/5 时段/49 次课/第 1 学期学分）
+5. Robolectric 真实 SQLite / Room 事务测试（学分锁定保护、手动时段保留、外键级联、GPA 去重与单字段更新、手动添加培养方案课程联动与重导保留）
+6. **Room `Migration(1,2)` 真实迁移测试**：验证旧库升级后表结构校验通过、旧数据零丢失、GPA 新表正常读写
+7. **3 个直接读取真实 `.xls` 原件的回归测试**：通过命令行参数传入本机文件路径运行；仓库与 APK 中**不包含任何真实教务表格**
 
-APK 核验信息：
-- `versionCode = 3`、`versionName = "0.1.2"`，`minSdk 26`、`targetSdk 35`
-- 签名证书 SHA-256：`c2787a6fb2ad7ef967aa78e9dd0131041c7b766b294f8e4f5f52d6e79f5f6bce`（与 v0.1.0 / v0.1.1 相同，可直接覆盖安装）
+APK 参数：包名 `com.augi.schedule`，`versionCode = 3`、`versionName = "0.1.2"`，`minSdk 26`、`targetSdk 35`。
 
 ---
 
-## 十一、自行重新编译与回归（Windows 一键脚本）
+## 十一、自行重新编译与回归（Windows）
 
-### 环境
-- JDK 17：`C:\Users\YourName\AppData\Local\Programs\jdk-17`
-- Android SDK：`C:\Users\YourName\AppData\Local\Android\Sdk`（`platforms;android-35`、`build-tools;35.0.0`）
-- Gradle 8.9：`C:\Users\YourName\AppData\Local\Programs\gradle-8.9`（或仓库内 `gradlew.bat`，`gradle-wrapper.properties` 配了腾讯镜像 `https://mirrors.cloud.tencent.com/gradle/gradle-8.9-bin.zip`）
-- `gradle.properties` 已加入 `android.overridePathCheck=true`。
+### 环境准备
+- **JDK 17**：安装后配置环境变量 `JAVA_HOME`（或将 JDK 的 `bin` 加入 `PATH`）
+- **Android SDK**：安装 Command Line Tools 后安装 `platforms;android-35` 与 `build-tools;35.0.0`，配置环境变量 `ANDROID_HOME`（或在项目根目录新建 `local.properties` 写入 `sdk.dir=你的SDK路径`，可参考 `local.properties.example`）
+- **Gradle 8.9**：仓库内已带 `gradlew.bat` Wrapper（脚本未检测到系统 `gradle` 时会自动调用 Wrapper 下载 Gradle 8.9）
 
 ### 为什么脚本会自动用 `C:\kebiao-build`？
-Windows 中文版系统默认本地编码是 GBK，当工程路径含中文（`D:\课表app`）且 JVM 强制 `-Dfile.encoding=UTF-8` 时，Gradle 测试进程加载测试类会出现 `ClassNotFoundException`。
-因此脚本会自动检测工程路径：若含非 ASCII 字符，就把源码复制到纯英文目录 **`C:\kebiao-build`**（不复制 `.xls`、`.apk`、`local.properties` 和 `.git`）进行编译/测试，完成后按 `build.gradle.kts` 里的版本号把 APK 拷回项目根目录 `我的课表-v<版本号>.apk`。
+Windows 中文版系统默认本地编码是 GBK，当工程路径含中文且 JVM 强制 `-Dfile.encoding=UTF-8` 时，Gradle 测试进程加载测试类会出现 `ClassNotFoundException`。
+因此脚本会自动检测工程路径：若含非 ASCII 字符，就用 `robocopy` 把源码镜像到纯英文目录 **`C:\kebiao-build`**（排除 `.git`、`build`、`local.properties` 以及所有 `.xls/.xlsx/.apk` 文件）进行编译/测试，完成后按 `build.gradle.kts` 里的版本号把 APK 拷回项目根目录 `我的课表-v<版本号>.apk`。
 
 ### 一键编译 APK（PowerShell 7）
 ```powershell
 pwsh -ExecutionPolicy Bypass -File .\scripts\build-debug.ps1
 ```
 
-### 一键重跑真实 `.xls` 原件回归
-```powershell
-pwsh -ExecutionPolicy Bypass -File .\scripts\run-real-regression.ps1
-```
-默认参数已配好本机三份 `.xls` 路径，也可传 `-CurrentXls` / `-OldXls` / `-PlanXls` 覆盖。未传真实文件路径直接跑 `:app:testDebugUnitTest` 时，这 3 个真表测试会自动跳过（方便开源给其他同学跑 CI）。
+### 运行单元测试与真实文件回归
+- **只跑普通单元测试**（无需任何个人文件，真实文件测试自动跳过）：
+  ```powershell
+  .\gradlew.bat :app:testDebugUnitTest
+  ```
+  也可直接运行 `pwsh -ExecutionPolicy Bypass -File .\scripts\run-real-regression.ps1`（不传文件路径时同样只跑合成数据测试）。
+- **传入你自己的 `.xls` 原件跑真表回归**（只读访问，文件不会被复制或提交进仓库）：
+  ```powershell
+  pwsh -ExecutionPolicy Bypass -File .\scripts\run-real-regression.ps1 -CurrentXls "本学期课表.xls路径" -OldXls "上学期课表.xls路径" -PlanXls "培养方案.xls路径"
+  ```
+  （`-OldXls` 没有旧课表时可省略，对应用例会自动跳过。）
