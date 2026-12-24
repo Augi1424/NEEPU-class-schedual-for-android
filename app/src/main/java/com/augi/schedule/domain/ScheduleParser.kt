@@ -156,7 +156,7 @@ object ScheduleParser {
                 warnings.add("第 ${r + 1} 行「$name」节次“${cell("start")}-${cell("end")}”无效，已跳过该行")
                 continue
             }
-            val room = cell("room").ifEmpty { null }
+            val room = normalizeRoom(cell("room"))
             val teacher = cell("teacher").ifEmpty { null }
             val group = cell("group").ifEmpty { null }
             val slot = ParsedSlot(day, sections.first, sections.second, weeks, room, teacher, group)
@@ -284,7 +284,7 @@ object ScheduleParser {
                         }
                     }
                     val teacher = rest.joinToString(" ").ifBlank { null }
-                    val room = lines.drop(ti + 1).filter { extractTime(it) == null }.joinToString(" ").ifBlank { null }
+                    val room = normalizeRoom(lines.drop(ti + 1).filter { extractTime(it) == null }.joinToString(" "))
 
                     if (rowBigPeriod != null && tp.start != rowBigPeriod * 2 - 1) {
                         warnings.add("第 ${r + 1} 行星期${dayCn(day)}「$courseName」左侧为第 ${rowBigPeriod} 大节，单元格标注为 [${tp.start}-${tp.end}节]，已按单元格小节数排课，请核对")
@@ -359,6 +359,17 @@ object ScheduleParser {
             throw TableFormatException("识别到星期表头，但没有从网格或底部备注解析出任何课程，请检查文件格式")
         }
         return ScheduleParseResult(termCode, className, major, courses, warnings, isFlatCsv = false, infoMessages = infoMessages)
+    }
+
+    /**
+     * 教室名称规范化（仅作用于导入解析，手动填写的不改动）。
+     * 东电西区「电动大楼」（电气学院 A 座、能动学院 B 座）在学校楼宇网络列表等写法中也叫「动电大楼」，
+     * 校内习惯称「电动大楼」；导入时统一为「电动大楼」（兼容“动电大楼A317”等带房间号后缀的写法）。
+     */
+    internal fun normalizeRoom(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return trimmed.replace("动电大楼", "电动大楼")
     }
 
     private fun addGridCourse(
