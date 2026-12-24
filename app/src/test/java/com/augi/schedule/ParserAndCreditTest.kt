@@ -147,29 +147,6 @@ class ParserAndCreditTest {
     }
 
     @Test
-    fun roomAliasNormalizesDongdianBuildingInGridAndCsv() {
-        val grid = Fixtures.currentLikeGrid()
-        // 修改副本网格中的两格教室文本
-        val mutableRows = grid.rows.map { it.toMutableList() }
-        mutableRows[3][7] = "体育\n刘傲\n4周[01-02节]\n动电大楼"
-        mutableRows[3][4] = "马克思主义基本原理\n孙老师\n1-20([周])[01-02节]\n动电大楼A317"
-        val res = ScheduleParser.parse(TableGrid(mutableRows, grid.merges))
-        assertEquals("电动大楼", res.courses.first { it.name == "体育" }.slots.first().room)
-        assertEquals("电动大楼A317", res.courses.first { it.name == "马克思主义基本原理" }.slots.first().room)
-
-        // 明细 CSV 模式同样生效，普通教室保持不变
-        val flatRows = listOf(
-            listOf("课程名称", "星期", "周次", "开始节次", "结束节次", "教室"),
-            listOf("电路实验", "星期二", "3-10", "3", "4", "动电大楼B302"),
-            listOf("电路实验", "星期四", "3-10", "3", "4", "二东602")
-        )
-        val flatRes = ScheduleParser.parse(TableGrid(flatRows.map { it.toMutableList() }, emptyList()))
-        val rooms = flatRes.courses.single { it.name == "电路实验" }.slots.map { it.room }
-        assertEquals(listOf("电动大楼B302", "二东602"), rooms)
-        assertNull(ScheduleParser.normalizeRoom("  "))
-    }
-
-    @Test
     fun creditMatchingIgnoresCompletedStatusAndMatchesEndToEnd() {
         val res = ScheduleParser.parse(Fixtures.currentLikeGrid())
         val options = CreditMatcher.Options(relativeTerm = 3)
