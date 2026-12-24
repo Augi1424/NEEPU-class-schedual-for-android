@@ -2,12 +2,12 @@
 
 面向 **东北电力大学** 教务系统与学校企业微信课表格式的 Android 原生离线个人课表 App。
 
-> 仓库地址：https://github.com/Augi1424/class-schedual-for-android
+> 仓库地址：https://github.com/Augi1424/NEEPU-class-schedual-for-android
 
 ## 适用说明（东北电力大学校内自用）
 
 - **定位**：本项目是**面向东北电力大学教务系统与学校企业微信导出的课表、培养方案格式**开发的安卓个人课表 App
-- **格式兼容性**：目前课表与培养方案解析规则主要按东电现行导出模板适配；教务处网页端导出的其他格式（如 `.xlsx`、网页表格改后缀的 `.xls`、不同列名模板）以及外校格式**暂不保证直接兼容**。通用性适配规划见 [Issue #1](https://github.com/Augi1424/class-schedual-for-android/issues/1)。
+- **格式兼容性**：目前课表与培养方案解析规则主要按东电现行导出模板适配；教务处网页端导出的其他格式（如 `.xlsx`、网页表格改后缀的 `.xls`、不同列名模板）以及外校格式**暂不保证直接兼容**。通用性适配规划见 [Issue #1](https://github.com/Augi1424/NEEPU-class-schedual-for-android/issues/1)。
 - **非官方声明**：本项目为个人独立开发的**非官方工具**，与东北电力大学教务处及学校官方无任何隶属、授权或背书关系；“东北电力大学”字样仅用于说明所适配的数据格式来源。课程安排、学分与成绩信息请以学校官方教务系统为准。
 - **纯离线与隐私**：本 App 不联网、不注册账号、不申请任何系统权限，所有数据只保存在使用者手机本地；本仓库不包含任何使用者的真实教务表格，也请不要将自己的课表或成绩表上传到公开 Issue 或提交进仓库。
 
@@ -29,7 +29,7 @@
 - **教室别名**：东电西区「电动大楼」在学校部分材料里也写作「动电大楼」，导入时本 App 会统一显示为「电动大楼」（手动输入的地点保持原样）。
 - **`.xlsx` 与网页假 `.xls`**：暂时需要用 Excel / WPS 打开后**另存为标准 `.xls` 或逗号分隔的 `.csv`** 再导入。
 - **多 Sheet 工作簿**：目前只读取识别度最高的一个分页，若必修、选修拆在不同分页请合并到一个分页后再导。
-- 以上通用性改进统一收在 [Issue #1](https://github.com/Augi1424/class-schedual-for-android/issues/1)，在专门的工作分支 `feat/import-format-generalizability` 跟踪，未进入当前版本。
+- 以上通用性改进统一收在 [Issue #1](https://github.com/Augi1424/NEEPU-class-schedual-for-android/issues/1)，在专门的工作分支 `feat/import-format-generalizability` 跟踪，未进入当前版本。
 
 ---
 
