@@ -30,7 +30,7 @@ object NotificationHelper {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channels = listOf(
             NotificationChannel(CHANNEL_POMODORO, "番茄钟提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "番茄钟设定时间结束时提醒"
+                description = "循环番茄钟专注结束、休息结束及整组完成时提醒"
                 enableVibration(true)
                 setShowBadge(true)
             },

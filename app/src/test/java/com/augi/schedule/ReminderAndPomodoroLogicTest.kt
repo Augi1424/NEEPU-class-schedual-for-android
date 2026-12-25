@@ -52,6 +52,108 @@ class ReminderAndPomodoroLogicTest {
     }
 
     @Test
+    fun pomodoroRestRoundsDefaultsRangesAndEstimatedDuration() {
+        assertEquals(25, PomodoroLogic.DEFAULT_FOCUS_MINUTES)
+        assertEquals(5, PomodoroLogic.DEFAULT_REST_MINUTES)
+        assertEquals(4, PomodoroLogic.DEFAULT_ROUNDS)
+
+        // 休息分钟：1～120，0 回退默认 5，越界夹紧
+        assertTrue(PomodoroLogic.isValidRestMinutes(1))
+        assertTrue(PomodoroLogic.isValidRestMinutes(120))
+        assertFalse(PomodoroLogic.isValidRestMinutes(0))
+        assertFalse(PomodoroLogic.isValidRestMinutes(121))
+        assertEquals(5, PomodoroLogic.normalizeRestMinutes(0))
+        assertEquals(1, PomodoroLogic.normalizeRestMinutes(-3))
+        assertEquals(120, PomodoroLogic.normalizeRestMinutes(500))
+        assertEquals(5, PomodoroLogic.parseRestMinutesInput(" 5 "))
+        assertNull(PomodoroLogic.parseRestMinutesInput("0"))
+        assertNull(PomodoroLogic.parseRestMinutesInput("121"))
+        assertNull(PomodoroLogic.parseRestMinutesInput("abc"))
+
+        // 轮数：1～20，0 回退默认 4，越界夹紧
+        assertTrue(PomodoroLogic.isValidRounds(1))
+        assertTrue(PomodoroLogic.isValidRounds(20))
+        assertFalse(PomodoroLogic.isValidRounds(0))
+        assertFalse(PomodoroLogic.isValidRounds(21))
+        assertEquals(4, PomodoroLogic.normalizeRounds(0))
+        assertEquals(1, PomodoroLogic.normalizeRounds(-1))
+        assertEquals(20, PomodoroLogic.normalizeRounds(99))
+        assertEquals(4, PomodoroLogic.parseRoundsInput("4"))
+        assertNull(PomodoroLogic.parseRoundsInput("0"))
+        assertNull(PomodoroLogic.parseRoundsInput("21"))
+
+        // 预计总时长 = N 次专注 + (N-1) 次休息（最后一轮专注后不再休息）
+        assertEquals(115, PomodoroLogic.estimatedTotalMinutes(25, 5, 4))
+        assertEquals(25, PomodoroLogic.estimatedTotalMinutes(25, 5, 1))
+        assertEquals(50, PomodoroLogic.estimatedTotalMinutes(20, 10, 2))
+        assertEquals(0, PomodoroLogic.estimatedTotalMinutes(0, 5, 4))
+        assertEquals(0, PomodoroLogic.estimatedTotalMinutes(25, 5, 0))
+    }
+
+    @Test
+    fun pomodoroCycleNextSegmentAndTimelineCatchUpWithoutDrift() {
+        val spec = PomodoroLogic.CycleSpec(focusMinutes = 10, restMinutes = 2, totalRounds = 3)
+        val t0 = 1_700_000_000_000L
+
+        // 单步：第1轮专注(0..10m) -> 休息1(10..12m) -> 第2轮专注(12..22m) -> 休息2(22..24m) -> 第3轮专注(24..34m) -> 完成
+        val s1 = PomodoroLogic.nextSegment(PomodoroLogic.PHASE_FOCUS, 0, t0 + 10 * 60_000L, spec)
+        assertFalse(s1.isFinished)
+        assertEquals(PomodoroLogic.PHASE_REST, s1.phase)
+        assertEquals(1, s1.completedFocusRounds)
+        assertEquals(t0 + 12 * 60_000L, s1.endAtMs)
+
+        val s2 = PomodoroLogic.nextSegment(s1.phase, s1.completedFocusRounds, s1.endAtMs, spec)
+        assertEquals(PomodoroLogic.PHASE_FOCUS, s2.phase)
+        assertEquals(1, s2.completedFocusRounds)
+        assertEquals(t0 + 22 * 60_000L, s2.endAtMs)
+
+        val s3 = PomodoroLogic.nextSegment(s2.phase, s2.completedFocusRounds, s2.endAtMs, spec)
+        assertEquals(PomodoroLogic.PHASE_REST, s3.phase)
+        assertEquals(2, s3.completedFocusRounds)
+
+        val s4 = PomodoroLogic.nextSegment(s3.phase, s3.completedFocusRounds, s3.endAtMs, spec)
+        assertEquals(PomodoroLogic.PHASE_FOCUS, s4.phase)
+        assertEquals(2, s4.completedFocusRounds)
+        assertEquals(t0 + 34 * 60_000L, s4.endAtMs)
+
+        val s5 = PomodoroLogic.nextSegment(s4.phase, s4.completedFocusRounds, s4.endAtMs, spec)
+        assertTrue(s5.isFinished)
+        assertEquals(3, s5.completedFocusRounds)
+
+        // 只有 1 轮时：专注结束直接整组完成，不进入休息
+        val oneSpec = PomodoroLogic.CycleSpec(25, 5, 1)
+        assertTrue(PomodoroLogic.nextSegment(PomodoroLogic.PHASE_FOCUS, 0, t0 + 25 * 60_000L, oneSpec).isFinished)
+
+        // 未跨段：transitions=0，不改变原结束时刻
+        val noAdvance = PomodoroLogic.advanceToNow(PomodoroLogic.PHASE_FOCUS, 0, t0 + 10 * 60_000L, t0 + 5 * 60_000L, spec)
+        assertFalse(noAdvance.transitioned)
+        assertEquals(t0 + 10 * 60_000L, noAdvance.endAtMs)
+
+        // 跨多段追赶：now 在 15 分钟（处于第2轮专注 12..22 内），理论结束时间必须精确落在 22 分钟不漂移，共跨过 2 次切换
+        val midCatchUp = PomodoroLogic.advanceToNow(PomodoroLogic.PHASE_FOCUS, 0, t0 + 10 * 60_000L, t0 + 15 * 60_000L, spec)
+        assertTrue(midCatchUp.transitioned)
+        assertFalse(midCatchUp.finished)
+        assertEquals(PomodoroLogic.PHASE_FOCUS, midCatchUp.phase)
+        assertEquals(1, midCatchUp.completedFocusRounds)
+        assertEquals(t0 + 22 * 60_000L, midCatchUp.endAtMs)
+        assertEquals(2, midCatchUp.transitions)
+        assertEquals(t0 + 12 * 60_000L, midCatchUp.lastTransitionAtMs)
+
+        // 跨越休息段：now 在 11 分钟（处于休息 10..12 内）
+        val inRest = PomodoroLogic.advanceToNow(PomodoroLogic.PHASE_FOCUS, 0, t0 + 10 * 60_000L, t0 + 11 * 60_000L, spec)
+        assertEquals(PomodoroLogic.PHASE_REST, inRest.phase)
+        assertEquals(1, inRest.completedFocusRounds)
+        assertEquals(t0 + 12 * 60_000L, inRest.endAtMs)
+        assertEquals(1, inRest.transitions)
+
+        // 一次性跨过整组：返回 finished 且完成轮数等于总轮数
+        val doneAll = PomodoroLogic.advanceToNow(PomodoroLogic.PHASE_FOCUS, 0, t0 + 10 * 60_000L, t0 + 50 * 60_000L, spec)
+        assertTrue(doneAll.finished)
+        assertEquals(3, doneAll.completedFocusRounds)
+        assertEquals(t0 + 34 * 60_000L, doneAll.endAtMs)
+    }
+
+    @Test
     fun reminderLabelsPresetsAndEventTodoTriggerTimes() {
         assertNull(ReminderLogic.normalizeEventAdvance(null))
         assertNull(ReminderLogic.normalizeEventAdvance(-10))

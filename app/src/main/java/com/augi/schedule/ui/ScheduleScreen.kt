@@ -18,8 +18,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.augi.schedule.data.db.ScheduleEventEntity
 import com.augi.schedule.domain.*
-import com.augi.schedule.notify.PomodoroStore
-import kotlinx.coroutines.delay
 import java.time.LocalDate
 
 @Composable
@@ -108,44 +106,6 @@ fun ScheduleScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 番茄钟入口卡：正在计时时显示实时剩余时间，点按进入番茄钟页面
-            item {
-                var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        nowMs = System.currentTimeMillis()
-                        val st = PomodoroStore.state(context)
-                        if (st.isRunning && st.remainingMs(nowMs) <= 0L) {
-                            PomodoroStore.completeIfDueInForeground(context, nowMs)
-                        }
-                        delay(500)
-                    }
-                }
-                val pState = remember(nowMs) { PomodoroStore.state(context) }
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable { vm.showPomodoroScreen.value = true },
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
-                ) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("番茄钟", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text(
-                                when {
-                                    pState.isRunning -> "专注中 · 剩余 ${PomodoroLogic.formatRemaining(pState.remainingMs(nowMs))}"
-                                    pState.isPaused -> "已暂停 · 剩余 ${PomodoroLogic.formatRemaining(pState.pausedRemainingMs)}"
-                                    else -> "默认 ${pState.defaultMinutes} 分钟（可自定义）· 到点系统通知"
-                                },
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(onClick = { vm.showPomodoroScreen.value = true }) {
-                            Text(if (pState.isRunning || pState.isPaused) "查看" else "进入", fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("课程安排", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))

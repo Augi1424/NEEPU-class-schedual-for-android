@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import androidx.room.Room
 import com.augi.schedule.data.db.*
+import com.augi.schedule.domain.PomodoroLogic
 import com.augi.schedule.notify.*
+import com.augi.schedule.ui.MainTabs
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -20,7 +22,7 @@ import org.robolectric.annotation.Config
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** Robolectric 测试：验证真实 Android 框架语义下的通知发出、AlarmManager 闹钟注册与取消、小节槽位清理重排与番茄钟持久化。 */
+/** Robolectric 测试：验证真实 Android 框架语义下的通知发出与跳转目标、AlarmManager 闹钟注册与取消、小节槽位清理重排与循环番茄钟持久化。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ReminderAndPomodoroRobolectricTest {
@@ -33,6 +35,8 @@ class ReminderAndPomodoroRobolectricTest {
         openedDbs.forEach { runCatching { it.close() } }
         openedDbs.clear()
         PomodoroStore.reset(context, restoreFactoryDefault = true)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancelAll()
     }
 
     private data class AlarmEntry(val pi: PendingIntent, val triggerAt: Long, val action: String?)
@@ -52,6 +56,15 @@ class ReminderAndPomodoroRobolectricTest {
         return shadowOf(nm).allNotifications.map { it.extras.getString("android.title") }
     }
 
+    private fun openTabOfNotification(title: String): Int {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val n = shadowOf(nm).allNotifications.firstOrNull { it.extras.getString("android.title") == title }
+        assertNotNull("找不到标题为「$title」的通知", n)
+        val pi = n!!.contentIntent
+        assertNotNull(pi)
+        return shadowOf(pi).savedIntent.getIntExtra(NotificationHelper.EXTRA_OPEN_TAB, -1)
+    }
+
     @Test
     fun notificationHelperCreatesChannelsAndPostsSystemNotification() {
         NotificationHelper.createChannels(context)
@@ -59,19 +72,28 @@ class ReminderAndPomodoroRobolectricTest {
         assertTrue(NotificationHelper.canScheduleExactAlarms(context))
 
         val ok = NotificationHelper.show(
-            context, NotificationHelper.CHANNEL_POMODORO, 9527, "番茄钟时间到", "本次 25 分钟专注已完成", openTab = 1, openPomodoro = true
+            context, NotificationHelper.CHANNEL_POMODORO, 9527, "番茄钟时间到", "第 1 轮专注完成",
+            openTab = MainTabs.POMODORO
         )
         assertTrue(ok)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val sent = shadowOf(nm).allNotifications.firstOrNull { it.extras.getString("android.title") == "番茄钟时间到" }
         assertNotNull(sent)
         assertNotNull(sent!!.contentIntent)
-        assertTrue(notificationTitles().contains("番茄钟时间到"))
+        assertEquals(MainTabs.POMODORO, openTabOfNotification("番茄钟时间到"))
     }
 
     @Test
-    fun reminderReceiverPostsExpectedNotificationForEachAction() {
+    fun reminderReceiverPostsExpectedNotificationAndRoutesToCorrectBottomTabs() {
         val rc = ReminderReceiver()
+
+        // 先模拟一个已经结束时间但尚未收到广播的番茄钟，再发 POMODORO 广播：应自动进入休息并发通知到番茄钟 Tab
+        PomodoroStore.start(context, 25, 5, 4, nowMs = System.currentTimeMillis() - 26 * 60_000L)
+        rc.onReceive(context, Intent(context, ReminderReceiver::class.java).setAction(ReminderScheduler.ACTION_POMODORO))
+        assertEquals(PomodoroStore.STATUS_RUNNING, PomodoroStore.state(context).status)
+        assertEquals(PomodoroLogic.PHASE_REST, PomodoroStore.state(context).phase)
+        assertTrue(notificationTitles().contains("专注完成 · 开始休息"))
+        assertEquals(MainTabs.POMODORO, openTabOfNotification("专注完成 · 开始休息"))
 
         rc.onReceive(
             context,
@@ -81,6 +103,7 @@ class ReminderAndPomodoroRobolectricTest {
                 .putExtra(ReminderScheduler.EXTRA_BODY, "开始时间：2026-12-26 10:00")
         )
         assertTrue(notificationTitles().contains("日程提醒 · 组会"))
+        assertEquals(MainTabs.SCHEDULE, openTabOfNotification("日程提醒 · 组会"))
 
         rc.onReceive(
             context,
@@ -90,6 +113,10 @@ class ReminderAndPomodoroRobolectricTest {
                 .putExtra(ReminderScheduler.EXTRA_BODY, "截止时间：2026-12-26 20:00")
         )
         assertTrue(notificationTitles().contains("待办提醒 · 交实验报告"))
+        // 底部导航插入「番茄钟」(index 2) 后，待办 index 变为 3，绝不能仍跳旧索引 2
+        assertEquals(MainTabs.TODO, openTabOfNotification("待办提醒 · 交实验报告"))
+        assertEquals(3, MainTabs.TODO)
+        assertEquals(2, MainTabs.POMODORO)
 
         rc.onReceive(
             context,
@@ -99,63 +126,176 @@ class ReminderAndPomodoroRobolectricTest {
                 .putExtra(ReminderScheduler.EXTRA_BODY, "10 分钟后上课")
         )
         assertTrue(notificationTitles().contains("上课提醒 · 第1节"))
+        assertEquals(MainTabs.TIMETABLE, openTabOfNotification("上课提醒 · 第1节"))
     }
 
     @Test
     fun pomodoroStoreLifecycleAndAntiStaleAlarm() {
         val baseNow = 1_800_000_000_000L
         PomodoroStore.reset(context, restoreFactoryDefault = true)
-        assertEquals(25, PomodoroStore.state(context).defaultMinutes)
-        assertEquals(PomodoroStore.STATUS_IDLE, PomodoroStore.state(context).status)
+        val idle0 = PomodoroStore.state(context)
+        assertEquals(25, idle0.focusMinutes)
+        assertEquals(5, idle0.restMinutes)
+        assertEquals(4, idle0.totalRounds)
+        assertEquals(PomodoroStore.STATUS_IDLE, idle0.status)
 
-        // 自定义 40 分钟启动：写入默认时长、状态 RUNNING、注册到点闹钟
-        val used = PomodoroStore.start(context, 40, nowMs = baseNow)
-        assertEquals(40, used)
+        // 自定义专注40 / 休息10 / 共3轮：进入第1轮专注，写入记忆配置、注册闹钟
+        val used = PomodoroStore.start(context, 40, 10, 3, nowMs = baseNow)
+        assertEquals(PomodoroLogic.CycleSpec(40, 10, 3), used)
         val st1 = PomodoroStore.state(context)
         assertEquals(PomodoroStore.STATUS_RUNNING, st1.status)
-        assertEquals(40, st1.defaultMinutes)
+        assertEquals(PomodoroLogic.PHASE_FOCUS, st1.phase)
+        assertEquals(40, st1.focusMinutes)
+        assertEquals(10, st1.restMinutes)
+        assertEquals(3, st1.totalRounds)
+        assertEquals(0, st1.completedFocusRounds)
         assertEquals(baseNow + 40 * 60_000L, st1.endAtMs)
         assertEquals(40 * 60_000L, st1.remainingMs(baseNow))
-        assertTrue(entriesByAction(ReminderScheduler.ACTION_POMODORO).isNotEmpty())
+        assertTrue(entriesByAction(ReminderScheduler.ACTION_POMODORO).any { it.triggerAt == st1.endAtMs })
 
-        // 提前触发不完成（防误报）
-        assertNull(PomodoroStore.handleAlarm(context, nowMs = baseNow + 10 * 60_000L))
-        assertEquals(PomodoroStore.STATUS_RUNNING, PomodoroStore.state(context).status)
+        // 提前触发不推进（防误报）
+        assertFalse(PomodoroStore.handleAlarm(context, nowMs = baseNow + 10 * 60_000L))
+        assertEquals(PomodoroLogic.PHASE_FOCUS, PomodoroStore.state(context).phase)
 
-        // 暂停取消闹钟并保留剩余毫秒，暂停中触发 handleAlarm 返回 null
+        // 暂停取消闹钟并保留剩余毫秒，暂停中触发 handleAlarm 返回 false
         val pauseAt = baseNow + 5 * 60_000L
         assertTrue(PomodoroStore.pause(context, nowMs = pauseAt))
         assertEquals(PomodoroStore.STATUS_PAUSED, PomodoroStore.state(context).status)
         val pausedRem = PomodoroStore.state(context).pausedRemainingMs
         assertEquals(35 * 60_000L, pausedRem)
         assertTrue(entriesByAction(ReminderScheduler.ACTION_POMODORO).isEmpty())
-        assertNull(PomodoroStore.handleAlarm(context, nowMs = baseNow + 100 * 60_000L))
+        assertFalse(PomodoroStore.handleAlarm(context, nowMs = baseNow + 100 * 60_000L))
 
-        // 继续专注：按暂停剩余时长恢复 endAtMs
+        // 继续计时：按暂停剩余时长恢复 endAtMs
         val resumeAt = pauseAt + 3 * 60_000L
         assertTrue(PomodoroStore.resume(context, nowMs = resumeAt))
-        assertEquals(resumeAt + pausedRem, PomodoroStore.state(context).endAtMs)
+        val firstFocusEnd = resumeAt + pausedRem
+        assertEquals(firstFocusEnd, PomodoroStore.state(context).endAtMs)
 
-        // 模拟关机跨过结束时刻：restoreAfterReboot 静默归位且不补发过期通知
+        // 第1轮专注到点：自动连续进入休息段（起点锚定 firstFocusEnd，时长 10 分钟），并发通知、重排闹钟
+        assertTrue(PomodoroStore.handleAlarm(context, nowMs = firstFocusEnd))
+        val inRest = PomodoroStore.state(context)
+        assertEquals(PomodoroStore.STATUS_RUNNING, inRest.status)
+        assertEquals(PomodoroLogic.PHASE_REST, inRest.phase)
+        assertEquals(1, inRest.completedFocusRounds)
+        assertEquals(10, inRest.durationMinutes)
+        assertEquals(firstFocusEnd + 10 * 60_000L, inRest.endAtMs)
+        assertTrue(entriesByAction(ReminderScheduler.ACTION_POMODORO).any { it.triggerAt == inRest.endAtMs })
+        assertTrue(notificationTitles().contains("专注完成 · 开始休息"))
+        assertEquals(1, notificationTitles().count { it == "专注完成 · 开始休息" })
+
+        // 手动跳过休息：立即进入第2轮专注（从现在算完整 40 分钟），手动操作不额外弹「时间到」通知
+        val skipAt = firstFocusEnd + 4 * 60_000L
+        assertTrue(PomodoroStore.skipCurrentSegment(context, nowMs = skipAt))
+        val round2 = PomodoroStore.state(context)
+        assertEquals(PomodoroLogic.PHASE_FOCUS, round2.phase)
+        assertEquals(1, round2.completedFocusRounds)
+        assertEquals(40, round2.durationMinutes)
+        assertEquals(skipAt + 40 * 60_000L, round2.endAtMs)
+        assertEquals(1, notificationTitles().count { it == "专注完成 · 开始休息" })
+
+        // 暂停状态下跳过本段也可直接进入下一段 RUNNING
+        assertTrue(PomodoroStore.pause(context, nowMs = skipAt + 5 * 60_000L))
+        assertEquals(PomodoroStore.STATUS_PAUSED, PomodoroStore.state(context).status)
+        val skip2At = skipAt + 7 * 60_000L
+        assertTrue(PomodoroStore.skipCurrentSegment(context, nowMs = skip2At))
+        val rest2 = PomodoroStore.state(context)
+        assertEquals(PomodoroStore.STATUS_RUNNING, rest2.status)
+        assertEquals(PomodoroLogic.PHASE_REST, rest2.phase)
+        assertEquals(2, rest2.completedFocusRounds)
+        assertEquals(skip2At + 10 * 60_000L, rest2.endAtMs)
+
+        // 模拟关机跨过多个阶段（休息结束并跨入第3轮专注）：restoreAfterReboot 静默对齐时间轴且不补发任何过期通知
         val beforeNotif = notificationTitles().size
-        PomodoroStore.restoreAfterReboot(context, nowMs = resumeAt + pausedRem + 60_000L)
-        assertEquals(PomodoroStore.STATUS_IDLE, PomodoroStore.state(context).status)
+        val wakeAt = rest2.endAtMs + 15 * 60_000L // 休息10分钟结束进入第3轮专注40分钟，醒来后处于第3轮专注第5分钟
+        PomodoroStore.restoreAfterReboot(context, nowMs = wakeAt)
+        val afterWake = PomodoroStore.state(context)
+        assertEquals(PomodoroStore.STATUS_RUNNING, afterWake.status)
+        assertEquals(PomodoroLogic.PHASE_FOCUS, afterWake.phase)
+        assertEquals(2, afterWake.completedFocusRounds)
+        assertEquals(rest2.endAtMs + 40 * 60_000L, afterWake.endAtMs)
         assertEquals(beforeNotif, notificationTitles().size)
+        assertTrue(entriesByAction(ReminderScheduler.ACTION_POMODORO).any { it.triggerAt == afterWake.endAtMs })
 
-        // 前台兜底到点完成：发一次通知，之后迟到的广播不重复发
-        PomodoroStore.start(context, 25, nowMs = baseNow)
+        // 关机跨过整组全部完成时刻：静默归位 IDLE，不补发通知，记录完成轮数与总专注分钟
+        PomodoroStore.restoreAfterReboot(context, nowMs = afterWake.endAtMs + 60_000L)
+        val doneSilent = PomodoroStore.state(context)
+        assertEquals(PomodoroStore.STATUS_IDLE, doneSilent.status)
+        assertEquals(beforeNotif, notificationTitles().size)
+        assertTrue(entriesByAction(ReminderScheduler.ACTION_POMODORO).isEmpty())
+
+        // 前台兜底到点推进并发一次通知，之后重复前台轮询与迟到广播都不重复发
+        PomodoroStore.start(context, 25, 5, 2, nowMs = baseNow)
         val finishAt = baseNow + 25 * 60_000L
-        assertTrue(PomodoroStore.completeIfDueInForeground(context, nowMs = finishAt))
-        assertFalse(PomodoroStore.completeIfDueInForeground(context, nowMs = finishAt + 500L))
-        assertNull(PomodoroStore.handleAlarm(context, nowMs = finishAt + 1000L))
-        assertEquals(1, notificationTitles().count { it == "番茄钟时间到" })
-        assertEquals(25, PomodoroStore.state(context).lastCompletedDurationMin)
+        assertTrue(PomodoroStore.advanceIfDueInForeground(context, nowMs = finishAt))
+        assertFalse(PomodoroStore.advanceIfDueInForeground(context, nowMs = finishAt + 500L))
+        assertFalse(PomodoroStore.handleAlarm(context, nowMs = finishAt + 1000L))
+        assertEquals(1, notificationTitles().count { it == "专注完成 · 开始休息" })
 
-        // 恢复出厂默认
-        PomodoroStore.start(context, 50, nowMs = baseNow)
-        assertEquals(50, PomodoroStore.state(context).defaultMinutes)
+        // 记忆上次自定义配置：未勾 restoreFactoryDefault 时 reset 保留 25/5/2 中的记忆，勾选后恢复出厂 25/5/4
+        PomodoroStore.start(context, 50, 15, 6, nowMs = baseNow)
+        PomodoroStore.reset(context, restoreFactoryDefault = false)
+        val remembered = PomodoroStore.state(context)
+        assertEquals(50, remembered.focusMinutes)
+        assertEquals(15, remembered.restMinutes)
+        assertEquals(6, remembered.totalRounds)
         PomodoroStore.reset(context, restoreFactoryDefault = true)
-        assertEquals(25, PomodoroStore.state(context).defaultMinutes)
+        val factory = PomodoroStore.state(context)
+        assertEquals(25, factory.focusMinutes)
+        assertEquals(5, factory.restMinutes)
+        assertEquals(4, factory.totalRounds)
+    }
+
+    @Test
+    fun pomodoroMultiRoundContinuousLoopEndToEnd() {
+        val baseNow = 1_800_000_000_000L
+        // 专注 10 分钟、休息 3 分钟、共 3 轮：时间轴 0-10专注1, 10-13休1, 13-23专注2, 23-26休2, 26-36专注3（36 分钟整组结束）
+        PomodoroStore.start(context, 10, 3, 3, nowMs = baseNow)
+
+        // 第 1 轮专注结束 → 休息 1
+        assertTrue(PomodoroStore.handleAlarm(context, nowMs = baseNow + 10 * 60_000L))
+        assertEquals(PomodoroLogic.PHASE_REST, PomodoroStore.state(context).phase)
+        assertEquals(1, PomodoroStore.state(context).completedFocusRounds)
+        assertSinglePomodoroNotification("专注完成 · 开始休息", "第 1 / 3 轮专注已完成，休息 3 分钟")
+
+        // 休息 1 结束 → 第 2 轮专注
+        assertTrue(PomodoroStore.handleAlarm(context, nowMs = baseNow + 13 * 60_000L))
+        assertEquals(PomodoroLogic.PHASE_FOCUS, PomodoroStore.state(context).phase)
+        assertEquals(1, PomodoroStore.state(context).completedFocusRounds)
+        assertSinglePomodoroNotification("休息结束 · 开始专注", "开始第 2 / 3 轮专注（10 分钟）")
+
+        // 第 2 轮专注结束 → 休息 2
+        assertTrue(PomodoroStore.handleAlarm(context, nowMs = baseNow + 23 * 60_000L))
+        assertEquals(PomodoroLogic.PHASE_REST, PomodoroStore.state(context).phase)
+        assertEquals(2, PomodoroStore.state(context).completedFocusRounds)
+        assertSinglePomodoroNotification("专注完成 · 开始休息", "第 2 / 3 轮专注已完成，休息 3 分钟")
+
+        // 休息 2 结束 → 第 3 轮（最后一轮）专注
+        assertTrue(PomodoroStore.handleAlarm(context, nowMs = baseNow + 26 * 60_000L))
+        assertEquals(PomodoroLogic.PHASE_FOCUS, PomodoroStore.state(context).phase)
+        assertEquals(2, PomodoroStore.state(context).completedFocusRounds)
+        assertSinglePomodoroNotification("休息结束 · 开始专注", "开始第 3 / 3 轮专注（10 分钟）")
+
+        // 最后一轮专注结束 → 整组直接结束（不再进入休息），发完成通知并取消闹钟
+        assertTrue(PomodoroStore.handleAlarm(context, nowMs = baseNow + 36 * 60_000L))
+        val fin = PomodoroStore.state(context)
+        assertEquals(PomodoroStore.STATUS_IDLE, fin.status)
+        assertEquals(3, fin.lastCompletedRounds)
+        assertEquals(30, fin.lastCompletedFocusMin)
+        assertSinglePomodoroNotification("番茄钟全部完成", "已完成全部 3 轮专注（共 30 分钟），休息一下吧")
+        assertTrue(entriesByAction(ReminderScheduler.ACTION_POMODORO).isEmpty())
+
+        // 结束时钟之后迟到的重复广播不再触发任何动作
+        assertFalse(PomodoroStore.handleAlarm(context, nowMs = baseNow + 40 * 60_000L))
+        assertEquals(PomodoroStore.STATUS_IDLE, PomodoroStore.state(context).status)
+    }
+
+    private fun assertSinglePomodoroNotification(title: String, text: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val list = shadowOf(nm).allNotifications
+        assertEquals("同 ID 覆盖更新，番茄钟通知栏只保留最新 1 条", 1, list.size)
+        assertEquals(title, list[0].extras.getString("android.title"))
+        assertEquals(text, list[0].extras.getString("android.text"))
     }
 
     @Test

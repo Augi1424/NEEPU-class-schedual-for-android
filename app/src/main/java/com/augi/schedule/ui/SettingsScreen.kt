@@ -389,7 +389,7 @@ fun SettingsScreen(
                     }
                     if (showPrivacyInfo) {
                         Text("• 纯离线：App 不声明 INTERNET 网络权限、不联网，课表、培养方案、成绩完成情况与番茄钟/提醒记录都只保存在本机。", fontSize = 11.sp)
-                        Text("• 本地系统通知：v0.1.3 起支持番茄钟到点提醒、日程与待办提前提醒、小节上下课提醒，全部由本机在本地定时发出，无任何远程推送或广告。", fontSize = 11.sp)
+                        Text("• 本地系统通知：支持循环番茄钟专注/休息到点提醒、日程与待办提前提醒、小节上下课提醒，全部由本机在本地定时发出，无任何远程推送或广告。", fontSize = 11.sp)
                         Text("• 权限用途：POST_NOTIFICATIONS 用于弹系统通知；SCHEDULE_EXACT_ALARM 用于到点精准触发（未授予时自动降级普通闹钟）；RECEIVE_BOOT_COMPLETED 用于重启或覆盖安装后恢复已设闹钟。以上权限均可随时在系统设置关闭，不影响看课表。", fontSize = 11.sp)
                         Text("• 数据保存在 App 私有空间：卸载 App 或清除应用数据会删掉课表/待办/日程/GPA 与提醒设置。重要数据请定期用“导出 CSV”备份课表。", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
                         Text("• 版本 v0.1.3 · 原生 Kotlin + Jetpack Compose + Room · minSdk 26 / targetSdk 35", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -92,9 +92,6 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
     val importLoading = MutableStateFlow<String?>(null)
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 32)
 
-    /** 全屏番茄钟计时页是否展开（关闭后计时仍在后台继续，到点系统通知）。 */
-    val showPomodoroScreen = MutableStateFlow(false)
-
     // ---------- 本地系统提醒同步 ----------
     fun syncAllRemindersInBackground() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -112,15 +109,25 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         syncAllRemindersInBackground()
     }
 
-    // ---------- 番茄钟 ----------
-    fun startPomodoro(minutesText: String) {
-        val m = PomodoroLogic.parseMinutesInput(minutesText)
-        if (m == null) {
-            emitMessage("番茄钟时长请输入 ${PomodoroLogic.MIN_MINUTES}～${PomodoroLogic.MAX_MINUTES} 之间的整数分钟（默认 ${PomodoroLogic.DEFAULT_MINUTES} 分钟）")
+    // ---------- 循环番茄钟 ----------
+    fun startPomodoro(focusMinutesText: String, restMinutesText: String, roundsText: String) {
+        val f = PomodoroLogic.parseMinutesInput(focusMinutesText)
+        if (f == null) {
+            emitMessage("每次专注时长请输入 ${PomodoroLogic.MIN_MINUTES}～${PomodoroLogic.MAX_MINUTES} 之间的整数分钟（默认 ${PomodoroLogic.DEFAULT_FOCUS_MINUTES} 分钟）")
             return
         }
-        PomodoroStore.start(app, m)
-        emitMessage("番茄钟已开始：$m 分钟，到点将发系统通知提醒")
+        val r = PomodoroLogic.parseRestMinutesInput(restMinutesText)
+        if (r == null) {
+            emitMessage("每次休息时长请输入 ${PomodoroLogic.MIN_REST_MINUTES}～${PomodoroLogic.MAX_REST_MINUTES} 之间的整数分钟（默认 ${PomodoroLogic.DEFAULT_REST_MINUTES} 分钟）")
+            return
+        }
+        val n = PomodoroLogic.parseRoundsInput(roundsText)
+        if (n == null) {
+            emitMessage("进行轮数请输入 ${PomodoroLogic.MIN_ROUNDS}～${PomodoroLogic.MAX_ROUNDS} 之间的整数（默认 ${PomodoroLogic.DEFAULT_ROUNDS} 轮）")
+            return
+        }
+        PomodoroStore.start(app, f, r, n)
+        emitMessage("番茄钟已开始：共 $n 轮，专注 $f 分钟 / 休息 $r 分钟，自动连续进行并通知")
     }
 
     fun pausePomodoro() {
@@ -129,12 +136,18 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
 
     fun resumePomodoro() {
         PomodoroStore.resume(app)
-        emitMessage("番茄钟已继续，到点将发系统通知提醒")
+        emitMessage("番茄钟已继续计时，到点自动切换阶段并提醒")
+    }
+
+    fun skipPomodoroSegment() {
+        PomodoroStore.skipCurrentSegment(app)
     }
 
     fun resetPomodoro(restoreFactoryDefault: Boolean = false) {
         PomodoroStore.reset(app, restoreFactoryDefault)
-        if (restoreFactoryDefault) emitMessage("已恢复默认 ${PomodoroLogic.DEFAULT_MINUTES} 分钟")
+        if (restoreFactoryDefault) {
+            emitMessage("已恢复默认：专注 ${PomodoroLogic.DEFAULT_FOCUS_MINUTES} 分钟 / 休息 ${PomodoroLogic.DEFAULT_REST_MINUTES} 分钟 / 共 ${PomodoroLogic.DEFAULT_ROUNDS} 轮")
+        }
     }
 
     /** 保存小节上下课提醒配置并立即重排系统闹钟。 */
