@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MetaEntity::class,
         GpaEntryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,6 +45,14 @@ abstract class AppDatabase : RoomDatabase() {
                         ")"
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_gpa_entries_ref_key` ON `gpa_entries` (`ref_key`)")
+            }
+        }
+
+        /** v2 -> v3：给待办与日程各新增可空列 remind_before_minutes（null 表示不提醒），不动其余字段与数据。 */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `todos` ADD COLUMN `remind_before_minutes` INTEGER")
+                db.execSQL("ALTER TABLE `schedule_events` ADD COLUMN `remind_before_minutes` INTEGER")
             }
         }
     }

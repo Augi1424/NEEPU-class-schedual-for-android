@@ -28,6 +28,39 @@ class SettingsStore(context: Context) {
     private val _gpaCountUnfilledZero = MutableStateFlow(prefs.getBoolean(KEY_GPA_UNFILLED_ZERO, false))
     val gpaCountUnfilledZero: StateFlow<Boolean> = _gpaCountUnfilledZero.asStateFlow()
 
+    /** 小节上下课提醒：默认两个小节集合均为空 = 默认不提醒；提前分钟数默认 10 分钟（可自定义 0～180）。 */
+    private val _sectionRemindStartSections = MutableStateFlow(loadIntSet(KEY_SECTION_REMIND_STARTS))
+    val sectionRemindStartSections: StateFlow<Set<Int>> = _sectionRemindStartSections.asStateFlow()
+
+    private val _sectionRemindEndSections = MutableStateFlow(loadIntSet(KEY_SECTION_REMIND_ENDS))
+    val sectionRemindEndSections: StateFlow<Set<Int>> = _sectionRemindEndSections.asStateFlow()
+
+    private val _sectionRemindAdvanceMinutes = MutableStateFlow(
+        prefs.getInt(KEY_SECTION_REMIND_ADVANCE, 10).coerceIn(0, 180)
+    )
+    val sectionRemindAdvanceMinutes: StateFlow<Int> = _sectionRemindAdvanceMinutes.asStateFlow()
+
+    private fun loadIntSet(key: String): Set<Int> =
+        prefs.getStringSet(key, emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.filter { it in 1..30 }.toSet()
+
+    fun setSectionRemindStartSections(sections: Set<Int>) {
+        val clean = sections.filter { it in 1..30 }.toSet()
+        prefs.edit().putStringSet(KEY_SECTION_REMIND_STARTS, clean.map { it.toString() }.toSet()).apply()
+        _sectionRemindStartSections.value = clean
+    }
+
+    fun setSectionRemindEndSections(sections: Set<Int>) {
+        val clean = sections.filter { it in 1..30 }.toSet()
+        prefs.edit().putStringSet(KEY_SECTION_REMIND_ENDS, clean.map { it.toString() }.toSet()).apply()
+        _sectionRemindEndSections.value = clean
+    }
+
+    fun setSectionRemindAdvanceMinutes(minutes: Int) {
+        val clean = minutes.coerceIn(0, 180)
+        prefs.edit().putInt(KEY_SECTION_REMIND_ADVANCE, clean).apply()
+        _sectionRemindAdvanceMinutes.value = clean
+    }
+
     fun setCurrentSemesterId(id: Long) {
         prefs.edit().putLong(KEY_SEMESTER, id).apply()
         _currentSemesterId.value = id
@@ -69,5 +102,8 @@ class SettingsStore(context: Context) {
         private const val KEY_COHORT_YEAR = "default_cohort_year"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_GPA_UNFILLED_ZERO = "gpa_count_unfilled_zero"
+        private const val KEY_SECTION_REMIND_STARTS = "section_remind_starts"
+        private const val KEY_SECTION_REMIND_ENDS = "section_remind_ends"
+        private const val KEY_SECTION_REMIND_ADVANCE = "section_remind_advance_min"
     }
 }

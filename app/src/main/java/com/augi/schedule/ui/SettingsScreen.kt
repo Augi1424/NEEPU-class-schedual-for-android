@@ -1,5 +1,12 @@
 package com.augi.schedule.ui
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.augi.schedule.domain.GpaCalculator
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -15,16 +22,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.augi.schedule.data.db.SectionTimeEntity
 import com.augi.schedule.data.db.SemesterEntity
 import com.augi.schedule.domain.CreditFormat
+import com.augi.schedule.domain.ReminderLogic
 import com.augi.schedule.domain.ScheduleLogic
 import com.augi.schedule.domain.WeekCodec
+import com.augi.schedule.notify.NotificationHelper
 import java.time.LocalDate
 
 @Composable
@@ -42,6 +57,9 @@ fun SettingsScreen(
     val planCohortYear by vm.planCohortYear.collectAsStateWithLifecycle()
     val planTitle by vm.planTitle.collectAsStateWithLifecycle()
     val sectionTimes by vm.sectionTimes.collectAsStateWithLifecycle()
+    val sectionRemindStarts by vm.settings.sectionRemindStartSections.collectAsStateWithLifecycle()
+    val sectionRemindEnds by vm.settings.sectionRemindEndSections.collectAsStateWithLifecycle()
+    val sectionRemindAdvance by vm.settings.sectionRemindAdvanceMinutes.collectAsStateWithLifecycle()
 
     val themeMode by vm.settings.themeMode.collectAsStateWithLifecycle()
     val showCredits by vm.settings.showCreditsOnCard.collectAsStateWithLifecycle()
@@ -51,10 +69,44 @@ fun SettingsScreen(
     var query by remember { mutableStateOf("") }
     var showSemDialog by remember { mutableStateOf(false) }
     var showSectionDialog by remember { mutableStateOf(false) }
+    var showSectionRemindDialog by remember { mutableStateOf(false) }
     var showAddPlanDialog by remember { mutableStateOf(false) }
     var showRules by rememberSaveable { mutableStateOf(false) }
     var showPlanDetail by rememberSaveable { mutableStateOf(false) }
+    var showPrivacyInfo by rememberSaveable { mutableStateOf(false) }
     var cohortInput by remember { mutableStateOf(defaultCohort.toString()) }
+
+    // 权限状态：从系统设置页返回 App 时自动刷新（onResume 递增 permTick）
+    var permTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) { permTick++ }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val notifGranted = remember(permTick) { NotificationHelper.canPostNotifications(context) }
+    val exactGranted = remember(permTick) { NotificationHelper.canScheduleExactAlarms(context) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permTick++
+        if (!granted) vm.emitMessage("通知权限未开启，可在系统设置 → 应用 → 我的课表 → 通知中手动开启")
+    }
+    val openSystemNotifSettings: () -> Unit = {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            )
+        } catch (_: Exception) {
+            try {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+            } catch (_: Exception) { }
+        }
+    }
+    val requestNotifOnSave = rememberNotificationPermissionRequester { granted ->
+        if (!granted) vm.emitMessage("通知权限未授予，到点提醒可能无法弹出；可稍后在本页「提醒权限设置」中开启")
+    }
 
     LaunchedEffect(defaultCohort) { cohortInput = defaultCohort.toString() }
 
@@ -214,13 +266,84 @@ fun SettingsScreen(
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("3. 小节上下课时刻（选填）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("3. 小节上下课时刻与提醒", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     val filled = sectionTimes.count { it.startMinute != null || it.endMinute != null }
                     Text(
-                        if (filled > 0) "已设置 $filled 个小节的时间，用于日程页比对课程时间冲突" else "尚未填写。App 不预填学校作息，避免编造上下课时间。",
+                        if (filled > 0) "已设置 $filled 个小节的时间，用于课表时间显示、日程冲突比对和上下课提醒" else "尚未填写作息时刻。App 不预填学校作息，避免编造上下课时间；开启上下课提醒前请先填写对应时刻。",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedButton(onClick = { showSectionDialog = true }, enabled = semester != null) { Text("设置第 1～12 小节时间", fontSize = 12.sp) }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("小节上下课提醒（默认不提醒）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    val remindSummary = buildString {
+                        if (sectionRemindStarts.isEmpty() && sectionRemindEnds.isEmpty()) {
+                            append("当前未勾选任何小节，不会发上下课提醒。")
+                        } else {
+                            if (sectionRemindStarts.isNotEmpty()) append("上课提醒：第 ${sectionRemindStarts.sorted().joinToString("、")} 节\n")
+                            if (sectionRemindEnds.isNotEmpty()) append("下课提醒：第 ${sectionRemindEnds.sorted().joinToString("、")} 节\n")
+                            append(ReminderLogic.remindLabel(sectionRemindAdvance))
+                        }
+                    }
+                    Text(remindSummary, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("仅在该小节当天确实有课（按星期与周次/单双周匹配）且已填对应时刻时提醒；提前量对该次提醒在上课/下课时刻前 N 分钟触发（0 为到点提醒）。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(onClick = { showSectionRemindDialog = true }) { Text("自定义提醒时段与提前时间", fontSize = 12.sp) }
+                }
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("4. 提醒权限设置（系统通知与准时触发）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("系统通知权限", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (notifGranted) "已开启，可在通知栏收到提醒" else "未开启，到点提醒不会弹出通知",
+                                fontSize = 11.sp, color = if (notifGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (!notifGranted) {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                OutlinedButton(onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("去授权", fontSize = 12.sp) }
+                            } else {
+                                OutlinedButton(onClick = openSystemNotifSettings) { Text("去开启", fontSize = 12.sp) }
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            TextButton(onClick = openSystemNotifSettings) { Text("设置", fontSize = 12.sp) }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("精确闹钟权限（到点分秒不差触发）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (exactGranted) "已开启：到点准时发提醒" else "未开启：已降级为免权限普通闹钟，到点可能延迟几分钟",
+                                fontSize = 11.sp, color = if (exactGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!exactGranted && Build.VERSION.SDK_INT >= 31) {
+                            OutlinedButton(onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+                                    )
+                                } catch (_: Exception) {
+                                    try {
+                                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                    } catch (_: Exception) { }
+                                }
+                            }) { Text("去开启", fontSize = 12.sp) }
+                        }
+                    }
+                    Text(
+                        "若手机系统对后台运行有严格省电限制，建议在系统设置中允许本 App「自启动」与后台运行，避免清理后台后漏提醒。覆盖安装或重启手机后，App 会自动重排已设置的提醒闹钟。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = {
+                        vm.onAppForeground()
+                        vm.emitMessage("已重新同步全部日程、待办与小节提醒闹钟")
+                    }) { Text("立即重新同步全部提醒", fontSize = 12.sp) }
                 }
             }
         }
@@ -246,12 +369,31 @@ fun SettingsScreen(
 
         item {
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("隐私、离线与本版本说明", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("• 纯离线：App 不声明网络权限、不联网，课表、培养方案与成绩完成情况只保存在本机数据库。", fontSize = 11.sp)
-                    Text("• 本版本按你的要求暂不做提醒/推送/闹钟；待办与日程只在 App 内管理。", fontSize = 11.sp)
-                    Text("• 数据保存在 App 私有空间：卸载 App 或清除应用数据会删掉课表/待办/日程。重要数据请定期用“导出 CSV”备份课表。", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                    Text("• 版本 v0.1.2 · 原生 Kotlin + Jetpack Compose + Room · minSdk 26 / targetSdk 35", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // 默认折叠最小化为一行标题，点击标题行展开详细信息
+                Column(
+                    if (showPrivacyInfo) Modifier.padding(14.dp) else Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { showPrivacyInfo = !showPrivacyInfo },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("隐私、离线与本版本说明", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text(if (showPrivacyInfo) "收起" else "展开", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        Icon(
+                            imageVector = if (showPrivacyInfo) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (showPrivacyInfo) "收起说明" else "展开说明",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (showPrivacyInfo) {
+                        Text("• 纯离线：App 不声明 INTERNET 网络权限、不联网，课表、培养方案、成绩完成情况与番茄钟/提醒记录都只保存在本机。", fontSize = 11.sp)
+                        Text("• 本地系统通知：v0.1.3 起支持番茄钟到点提醒、日程与待办提前提醒、小节上下课提醒，全部由本机在本地定时发出，无任何远程推送或广告。", fontSize = 11.sp)
+                        Text("• 权限用途：POST_NOTIFICATIONS 用于弹系统通知；SCHEDULE_EXACT_ALARM 用于到点精准触发（未授予时自动降级普通闹钟）；RECEIVE_BOOT_COMPLETED 用于重启或覆盖安装后恢复已设闹钟。以上权限均可随时在系统设置关闭，不影响看课表。", fontSize = 11.sp)
+                        Text("• 数据保存在 App 私有空间：卸载 App 或清除应用数据会删掉课表/待办/日程/GPA 与提醒设置。重要数据请定期用“导出 CSV”备份课表。", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                        Text("• 版本 v0.1.3 · 原生 Kotlin + Jetpack Compose + Room · minSdk 26 / targetSdk 35", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -276,6 +418,21 @@ fun SettingsScreen(
             onSave = { entries ->
                 vm.replaceSectionTimes(entries)
                 showSectionDialog = false
+            }
+        )
+    }
+
+    if (showSectionRemindDialog) {
+        SectionRemindDialog(
+            initialStarts = sectionRemindStarts,
+            initialEnds = sectionRemindEnds,
+            initialAdvance = sectionRemindAdvance,
+            sectionTimes = sectionTimes,
+            onDismiss = { showSectionRemindDialog = false },
+            onSave = { starts, ends, adv ->
+                if (starts.isNotEmpty() || ends.isNotEmpty()) requestNotifOnSave()
+                vm.saveSectionRemindConfig(starts, ends, adv)
+                showSectionRemindDialog = false
             }
         )
     }
@@ -452,6 +609,13 @@ private fun SemesterSettingsDialog(
     )
 }
 
+/**
+ * 小节上下课时间设置弹窗（修复版）：
+ * 1. 开始与结束时间各自都有「选」按钮弹系统时间选择器（旧版结束时间漏了「选」按钮只能手敲）；
+ * 2. 使用宽屏 Dialog，取消默认 58dp 最小按钮宽度，结束输入框不再被挤压；
+ * 3. 「保存/取消」固定在弹窗底部，不随软键盘弹起被挤出屏幕；
+ * 4. 手输支持 08:45 / 8:45 / 845 等格式并即时标红出错的具体行。
+ */
 @Composable
 private fun SectionTimeDialog(
     initial: List<SectionTimeEntity>,
@@ -469,68 +633,227 @@ private fun SectionTimeDialog(
     }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("小节上下课时间") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("格式 HH:mm（如 08:00）；点框直接改或点小按钮选时间。全部留空可清除已保存时刻。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                for (sec in 1..12) {
-                    val pair = values[sec] ?: Pair("", "")
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("第${sec}节", modifier = Modifier.width(46.dp), fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = pair.first,
-                            onValueChange = { t ->
-                                val clean = t.filter { it.isDigit() || it == ':' }.take(5)
-                                values = values + (sec to Pair(clean, pair.second))
-                            },
-                            placeholder = { Text("开始", fontSize = 11.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = {
-                            val init = ScheduleLogic.minutesOf(pair.first) ?: 8 * 60
-                            showTimePicker(context, init) { m -> values = values + (sec to Pair(ScheduleLogic.formatMinutes(m), pair.second)) }
-                        }) { Text("选", fontSize = 11.sp) }
-                        OutlinedTextField(
-                            value = pair.second,
-                            onValueChange = { t ->
-                                val clean = t.filter { it.isDigit() || it == ':' }.take(5)
-                                values = values + (sec to Pair(pair.first, clean))
-                            },
-                            placeholder = { Text("结束", fontSize = 11.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.88f),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Text("小节上下课时间", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("开始、结束都可点「选」挑时间或直接输入（如 08:45、8:45、845）。上下课可单独设置，全部留空点保存即清空。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (sec in 1..12) {
+                        val pair = values[sec] ?: Pair("", "")
+                        val aMin = if (pair.first.isBlank()) null else ScheduleLogic.parseFlexibleTimeInput(pair.first)
+                        val bMin = if (pair.second.isBlank()) null else ScheduleLogic.parseFlexibleTimeInput(pair.second)
+                        val aBad = pair.first.isNotBlank() && aMin == null
+                        val bBad = pair.second.isNotBlank() && bMin == null
+                        val orderBad = aMin != null && bMin != null && bMin <= aMin
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("第${sec}节", modifier = Modifier.width(40.dp), fontSize = 12.sp, maxLines = 1)
+
+                            OutlinedTextField(
+                                value = pair.first,
+                                onValueChange = { t ->
+                                    values = values + (sec to Pair(t.take(6), pair.second))
+                                },
+                                placeholder = { Text("开始", fontSize = 12.sp) },
+                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
+                                isError = aBad || orderBad,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    val init = ScheduleLogic.parseFlexibleTimeInput(pair.first) ?: 8 * 60
+                                    showTimePicker(context, init) { m ->
+                                        values = values + (sec to Pair(ScheduleLogic.formatMinutes(m), pair.second))
+                                    }
+                                },
+                                modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 1.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                            ) { Text("选", fontSize = 12.sp) }
+
+                            OutlinedTextField(
+                                value = pair.second,
+                                onValueChange = { t ->
+                                    values = values + (sec to Pair(pair.first, t.take(6)))
+                                },
+                                placeholder = { Text("结束", fontSize = 12.sp) },
+                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
+                                isError = bBad || orderBad,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    val base = ScheduleLogic.parseFlexibleTimeInput(pair.second)
+                                        ?: (((ScheduleLogic.parseFlexibleTimeInput(pair.first) ?: (8 * 60)) + 45).coerceAtMost(23 * 60 + 59))
+                                    showTimePicker(context, base) { m ->
+                                        values = values + (sec to Pair(pair.first, ScheduleLogic.formatMinutes(m)))
+                                    }
+                                },
+                                modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 1.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                            ) { Text("选", fontSize = 12.sp) }
+                        }
                     }
                 }
-                if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+
+                if (error != null) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = {
+                        values = (1..12).associateWith { Pair("", "") }
+                        error = null
+                    }) { Text("全部清空", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val out = ArrayList<SectionTimeEntity>()
+                        var bad: String? = null
+                        for (sec in 1..12) {
+                            val (aText, bText) = values[sec] ?: Pair("", "")
+                            val a = if (aText.isBlank()) null else ScheduleLogic.parseFlexibleTimeInput(aText)
+                            val b = if (bText.isBlank()) null else ScheduleLogic.parseFlexibleTimeInput(bText)
+                            if ((aText.isNotBlank() && a == null) || (bText.isNotBlank() && b == null)) {
+                                bad = "第 $sec 节时间格式不对（如 08:45 或 845，小时 0～23、分钟 0～59）"
+                                break
+                            }
+                            if (a != null && b != null && b <= a) {
+                                bad = "第 $sec 节结束时间需晚于开始时间（当前 $aText → $bText）"
+                                break
+                            }
+                            if (a != null || b != null) {
+                                out.add(SectionTimeEntity(semesterId = 0L, sectionNo = sec, startMinute = a, endMinute = b))
+                            }
+                        }
+                        if (bad != null) error = bad else onSave(out)
+                    }) { Text("保存") }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val out = ArrayList<SectionTimeEntity>()
-                var bad: String? = null
-                for (sec in 1..12) {
-                    val (aText, bText) = values[sec] ?: Pair("", "")
-                    val a = if (aText.isBlank()) null else ScheduleLogic.minutesOf(aText)
-                    val b = if (bText.isBlank()) null else ScheduleLogic.minutesOf(bText)
-                    if ((aText.isNotBlank() && a == null) || (bText.isNotBlank() && b == null)) {
-                        bad = "第 $sec 节时间格式不对（需 HH:mm，如 08:00）"
-                        break
+        }
+    }
+}
+
+/** 小节上下课提醒配置弹窗：默认全不勾选（不提醒），自定义需要提醒的小节（上课/下课）与提前分钟数。 */
+@Composable
+private fun SectionRemindDialog(
+    initialStarts: Set<Int>,
+    initialEnds: Set<Int>,
+    initialAdvance: Int,
+    sectionTimes: List<SectionTimeEntity>,
+    onDismiss: () -> Unit,
+    onSave: (Set<Int>, Set<Int>, Int) -> Unit
+) {
+    var startSet by remember { mutableStateOf(initialStarts) }
+    var endSet by remember { mutableStateOf(initialEnds) }
+    var advText by remember { mutableStateOf(initialAdvance.toString()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.88f),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Text("小节上下课提醒设置", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("默认不提醒。勾选需要提醒的小节（上课 / 下课可分别勾选），并设置提前多少分钟发系统通知。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("提前时间（分钟，0 表示到点提醒）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = advText,
+                            onValueChange = { advText = it.filter { ch -> ch.isDigit() }.take(3) },
+                            label = { Text("分钟", fontSize = 11.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.width(96.dp)
+                        )
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(0, 5, 10, 15, 20).forEach { m ->
+                                FilterChip(
+                                    selected = advText.toIntOrNull() == m,
+                                    onClick = { advText = m.toString() },
+                                    label = { Text(if (m == 0) "准时" else "$m 分", fontSize = 11.sp) }
+                                )
+                            }
+                        }
                     }
-                    if (a != null && b != null && b <= a) {
-                        bad = "第 $sec 节结束时间需晚于开始时间"
-                        break
-                    }
-                    if (a != null || b != null) {
-                        out.add(SectionTimeEntity(semesterId = 0L, sectionNo = sec, startMinute = a, endMinute = b))
+                    Text(
+                        "说明：只有在勾选的小节当天确实排了课（按学期第 1 周周一与课程周次、单双周计算）且填了对应上课/下课时刻时才提醒；没课的小节不会响。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider()
+                    for (sec in 1..12) {
+                        val t = sectionTimes.firstOrNull { it.sectionNo == sec }
+                        val timeRange = when {
+                            t?.startMinute != null && t.endMinute != null -> "${ScheduleLogic.formatMinutes(t.startMinute)}-${ScheduleLogic.formatMinutes(t.endMinute)}"
+                            t?.startMinute != null -> "${ScheduleLogic.formatMinutes(t.startMinute)} 起"
+                            t?.endMinute != null -> "至 ${ScheduleLogic.formatMinutes(t.endMinute)}"
+                            else -> "时刻未填"
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("第 $sec 节", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(timeRange, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            FilterChip(
+                                selected = sec in startSet,
+                                onClick = { startSet = if (sec in startSet) startSet - sec else startSet + sec },
+                                label = { Text("上课提醒", fontSize = 12.sp) },
+                                modifier = Modifier.width(100.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            FilterChip(
+                                selected = sec in endSet,
+                                onClick = { endSet = if (sec in endSet) endSet - sec else endSet + sec },
+                                label = { Text("下课提醒", fontSize = 12.sp) },
+                                modifier = Modifier.width(100.dp)
+                            )
+                        }
                     }
                 }
-                if (bad != null) error = bad else onSave(out)
-            }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+
+                if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { startSet = emptySet(); endSet = emptySet() }) { Text("清空勾选", fontSize = 12.sp) }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val adv = advText.trim().toIntOrNull()
+                        if (adv == null || adv !in 0..ReminderLogic.MAX_SECTION_ADVANCE_MIN) {
+                            error = "提前分钟数请输入 0～${ReminderLogic.MAX_SECTION_ADVANCE_MIN} 之间的整数"
+                        } else {
+                            onSave(startSet, endSet, adv)
+                        }
+                    }) { Text("保存") }
+                }
+            }
+        }
+    }
 }

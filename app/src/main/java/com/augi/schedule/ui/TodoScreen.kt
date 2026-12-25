@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.augi.schedule.data.db.TodoEntity
+import com.augi.schedule.domain.ReminderLogic
 import com.augi.schedule.domain.ScheduleLogic
 import java.time.LocalDate
 import java.time.LocalTime
@@ -30,6 +31,9 @@ fun TodoScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     var filter by rememberSaveable { mutableStateOf("active") }
     var editingTodo by remember { mutableStateOf<TodoEntity?>(null) }
     var showNew by remember { mutableStateOf(false) }
+    val requestNotif = rememberNotificationPermissionRequester { granted ->
+        if (!granted) vm.emitMessage("未授予通知权限，待办提醒可能无法在通知栏弹出；可在「我的 → 提醒权限设置」开启")
+    }
 
     val today = LocalDate.now()
     val todayEpoch = today.toEpochDay()
@@ -67,7 +71,7 @@ fun TodoScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     "已逾期 $overdueCount 项 · 今日到期 $todayDueCount 项",
                     fontWeight = FontWeight.Bold, fontSize = 15.sp
                 )
-                Text("仅在本 App 内显示与统计，不做系统推送通知（纯离线）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("仅在你设置了提前提醒时发本地系统通知（纯离线、不联网）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -110,6 +114,9 @@ fun TodoScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                             } ?: run {
                                 if (!t.isDone) Text("未设截止日期", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            if (t.remindBeforeMinutes != null && !t.isDone && t.dueDateEpochDay != null && t.dueMinuteOfDay != null) {
+                                Text("提醒：${ReminderLogic.remindLabel(t.remindBeforeMinutes)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 val (pLabel, pColor) = priorityStyle(t.priority)
@@ -149,6 +156,7 @@ fun TodoScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 editingTodo = null
             },
             onSave = { entity ->
+                if (entity.remindBeforeMinutes != null) requestNotif()
                 vm.upsertTodo(entity)
                 showNew = false
                 editingTodo = null
@@ -178,6 +186,8 @@ fun EditTodoDialog(
     var dueMin by remember { mutableStateOf(initial?.dueMinuteOfDay) }
     var priority by remember { mutableIntStateOf(initial?.priority ?: 1) }
     var courseId by remember { mutableStateOf(initial?.courseId) }
+    var remindBefore by remember { mutableStateOf(ReminderLogic.normalizeEventAdvance(initial?.remindBeforeMinutes)) }
+    val canRemind = dueDay != null && dueMin != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -193,11 +203,19 @@ fun EditTodoDialog(
                     OutlinedButton(onClick = {
                         if (dueDay == null) dueDay = LocalDate.now().toEpochDay()
                         showTimePicker(context, dueMin ?: 20 * 60) { dueMin = it }
-                    }) { Text(dueMin?.let { ScheduleLogic.formatMinutes(it) } ?: "时间(选填)", fontSize = 12.sp) }
+                    }) { Text(dueMin?.let { ScheduleLogic.formatMinutes(it) } ?: "选择具体时间", fontSize = 12.sp) }
                     if (dueDay != null) {
-                        TextButton(onClick = { dueDay = null; dueMin = null }) { Text("清除", fontSize = 11.sp) }
+                        TextButton(onClick = { dueDay = null; dueMin = null; remindBefore = null }) { Text("清除", fontSize = 11.sp) }
                     }
                 }
+
+                RemindBeforeSelector(
+                    value = if (canRemind) remindBefore else null,
+                    onChange = { remindBefore = it },
+                    enabled = canRemind,
+                    disabledHint = "需先同时选择截止日期与具体时间（点「选择具体时间」设定时刻）后才能开启通知提醒",
+                    label = "截止时间提醒"
+                )
 
                 Text("优先级", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -234,7 +252,8 @@ fun EditTodoDialog(
                             courseId = courseId,
                             isDone = initial?.isDone ?: false,
                             completedAt = initial?.completedAt,
-                            createdAt = initial?.createdAt ?: System.currentTimeMillis()
+                            createdAt = initial?.createdAt ?: System.currentTimeMillis(),
+                            remindBeforeMinutes = if (canRemind) ReminderLogic.normalizeEventAdvance(remindBefore) else null
                         )
                     )
                 }

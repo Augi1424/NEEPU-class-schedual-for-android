@@ -444,13 +444,20 @@ class ScheduleRepository(private val db: AppDatabase) {
         )
     }
 
-    suspend fun upsertTodo(entity: TodoEntity) {
-        todoDao.upsert(entity)
+    /** 保存待办并返回带真实自增 id 的实体（供精确闹钟 PendingIntent 区分不同条目）。 */
+    suspend fun upsertTodo(entity: TodoEntity): TodoEntity {
+        val toSave = entity.copy(createdAt = if (entity.createdAt == 0L) System.currentTimeMillis() else entity.createdAt)
+        val newId = todoDao.upsert(toSave)
+        return if (toSave.id == 0L) toSave.copy(id = newId) else toSave
     }
 
     suspend fun deleteTodo(entity: TodoEntity) = todoDao.delete(entity)
 
-    suspend fun upsertEvent(entity: ScheduleEventEntity) = eventDao.upsert(entity)
+    /** 保存日程并返回带真实自增 id 的实体。 */
+    suspend fun upsertEvent(entity: ScheduleEventEntity): ScheduleEventEntity {
+        val newId = eventDao.upsert(entity)
+        return if (entity.id == 0L) entity.copy(id = newId) else entity
+    }
 
     suspend fun deleteEvent(entity: ScheduleEventEntity) = eventDao.delete(entity)
 

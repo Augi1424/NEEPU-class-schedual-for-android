@@ -145,19 +145,46 @@ class RoomV2FeaturesAndMigrationTest {
         assertTrue(db.gpaDao().getAll().isEmpty())
     }
 
+    /** 把 v3 的 todos / schedule_events 精确退回 v2 形态（直接取 Room 生成的 CREATE TABLE 语句剔除 remind_before_minutes 列，避免手抄 schema 偏差）。 */
+    private fun recreateWithoutRemindColumn(raw: SQLiteDatabase, table: String) {
+        val c = raw.rawQuery("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", arrayOf(table))
+        val createSql = c.use { cur -> check(cur.moveToFirst()); cur.getString(0) }
+        val colRegex = Regex(",\\s*`remind_before_minutes`\\s+INTEGER")
+        require(colRegex.containsMatchIn(createSql)) { "未找到 remind_before_minutes 列：$createSql" }
+        val v2Sql = colRegex.replaceFirst(createSql, "").replaceFirst("`$table`", "`${table}_v2_tmp`")
+        raw.execSQL(v2Sql)
+        val cols = ArrayList<String>()
+        raw.rawQuery("PRAGMA table_info(`$table`)", null).use { pc ->
+            while (pc.moveToNext()) {
+                val name = pc.getString(pc.getColumnIndexOrThrow("name"))
+                if (name != "remind_before_minutes") cols.add("`$name`")
+            }
+        }
+        val colList = cols.joinToString(",")
+        raw.execSQL("INSERT INTO `${table}_v2_tmp` ($colList) SELECT $colList FROM `$table`")
+        raw.execSQL("DROP TABLE `$table`")
+        raw.execSQL("ALTER TABLE `${table}_v2_tmp` RENAME TO `$table`")
+        if (table == "todos") {
+            raw.execSQL("CREATE INDEX IF NOT EXISTS `index_todos_course_id` ON `todos` (`course_id`)")
+        }
+    }
+
     @Test
-    fun migrationFromV1ToV2KeepsAllOldTablesDataAndEnablesGpaTable() {
+    fun migrationFromV1ToV3KeepsAllOldTablesDataAndEnablesGpaAndRemindColumns() {
         val context = RuntimeEnvironment.getApplication()
-        val dbFile = File(context.cacheDir, "migration_v1_v2_test.db")
+        val dbFile = File(context.cacheDir, "migration_v1_v3_test.db")
         if (dbFile.exists()) dbFile.delete()
 
-        // 第一步：用 Room v2 建出一个“结构 100% 与 Room 生成规范一致”的数据库并写入测试数据
+        // 第一步：用当前 Room v3 建出结构 100% 规范的库并写入旧数据
         val seedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.absolutePath)
             .allowMainThreadQueries()
             .build()
         runBlocking {
             seedDb.semesterDao().insert(SemesterEntity(termCode = "2026-2027-1", cohortYear = 2025, totalWeeks = 20))
-            seedDb.todoDao().upsert(TodoEntity(title = "保留我的期末复习待办", note = "期末复习"))
+            seedDb.todoDao().upsert(TodoEntity(title = "保留我的期末复习待办", note = "期末复习", dueDateEpochDay = 20400L, dueMinuteOfDay = 1200))
+            seedDb.scheduleEventDao().upsert(
+                com.augi.schedule.data.db.ScheduleEventEntity(title = "保留的旧日程", startEpochDay = 20400L, startMinute = 840, endEpochDay = 20400L, endMinute = 960)
+            )
             seedDb.planCourseDao().insertAll(
                 listOf(
                     com.augi.schedule.data.db.PlanCourseEntity(
@@ -168,35 +195,100 @@ class RoomV2FeaturesAndMigrationTest {
             seedDb.gpaDao().insert(GpaEntryEntity(refKey = "k|1", name = "升级前测试课", creditText = "2.0", gradePointText = "4.0", source = "测试"))
         }
 
-        // 第二步：把数据库退回 v1 形态（删除 v2 新增的 gpa_entries 表和索引、user_version 设为 1、清掉 identity hash），模拟真实 v0.1.1 数据库
+        // 第二步：退回 v1 形态（删除 v2 新增的 gpa_entries，todos/schedule_events 去掉 v3 新增提醒列，version=1）
         val raw = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        raw.execSQL("PRAGMA foreign_keys=OFF")
         raw.execSQL("DROP TABLE IF EXISTS gpa_entries")
         raw.execSQL("DROP INDEX IF EXISTS index_gpa_entries_ref_key")
+        recreateWithoutRemindColumn(raw, "todos")
+        recreateWithoutRemindColumn(raw, "schedule_events")
         raw.execSQL("DELETE FROM room_master_table")
         raw.version = 1
         raw.close()
         seedDb.close()
 
-        // 第三步：用带 MIGRATION_1_2 的 AppDatabase 打开——Room 会执行迁移并严格校验 9 张表的字段、类型、默认值、索引
+        // 第三步：链式执行 MIGRATION_1_2 + MIGRATION_2_3，Room 严格校验全部表字段、外键、索引
         val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
         openedDbs.add(upgraded)
 
-        assertEquals(2, upgraded.openHelper.readableDatabase.version)
+        assertEquals(3, upgraded.openHelper.readableDatabase.version)
         runBlocking {
             assertEquals("2026-2027-1", upgraded.semesterDao().getAll().single().termCode)
-            assertEquals("保留我的期末复习待办", upgraded.todoDao().observeAll().first().single().title)
+            val todos = upgraded.todoDao().observeAll().first()
+            assertEquals("保留我的期末复习待办", todos.single().title)
+            assertNull(todos.single().remindBeforeMinutes)
+            assertEquals(20400L, todos.single().dueDateEpochDay)
+            val events = upgraded.scheduleEventDao().getAllList()
+            assertEquals("保留的旧日程", events.single().title)
+            assertNull(events.single().remindBeforeMinutes)
             assertEquals("已有方案课", upgraded.planCourseDao().getAll().single().name)
             assertEquals(2.5, upgraded.planCourseDao().getAll().single().credit)
-            // 升级前的 gpa_entries 是 v1 里不存在的，因此新表为空，且可正常读写
             assertTrue(upgraded.gpaDao().getAll().isEmpty())
             val newId = upgraded.gpaDao().insert(GpaEntryEntity(refKey = "new|1", name = "迁移后新课", creditText = "3.0", gradePointText = "4.5"))
             assertTrue(newId > 0)
-            assertEquals("迁移后新课", upgraded.gpaDao().getAll().single().name)
         }
+        runCatching { dbFile.delete() }
+    }
 
-        dbFile.delete()
+    @Test
+    fun migrationFromV2ToV3PreservesDataAndRepoReturnsRealIds(): Unit = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val dbFile = File(context.cacheDir, "migration_v2_v3_test.db")
+        if (dbFile.exists()) dbFile.delete()
+
+        val seedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.absolutePath)
+            .allowMainThreadQueries()
+            .build()
+        runBlocking {
+            seedDb.todoDao().upsert(TodoEntity(title = "v2旧待办", dueDateEpochDay = 20500L, dueMinuteOfDay = 600))
+            seedDb.scheduleEventDao().upsert(
+                com.augi.schedule.data.db.ScheduleEventEntity(title = "v2旧日程", startEpochDay = 20500L, startMinute = 900, endEpochDay = 20500L, endMinute = 1000)
+            )
+        }
+        seedDb.close()
+
+        val raw = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        raw.execSQL("PRAGMA foreign_keys=OFF")
+        recreateWithoutRemindColumn(raw, "todos")
+        recreateWithoutRemindColumn(raw, "schedule_events")
+        raw.execSQL("DELETE FROM room_master_table")
+        raw.version = 2
+        raw.close()
+
+        val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.absolutePath)
+            .addMigrations(AppDatabase.MIGRATION_2_3)
+            .allowMainThreadQueries()
+            .build()
+        openedDbs.add(upgraded)
+        assertEquals(3, upgraded.openHelper.readableDatabase.version)
+
+        val repo = ScheduleRepository(upgraded)
+        val oldTodo = upgraded.todoDao().getAllList().single()
+        assertEquals("v2旧待办", oldTodo.title)
+        assertNull(oldTodo.remindBeforeMinutes)
+
+        // 更新提醒并新增日程：验证新列正常持久化，且 repository 返回带真实自增主键的实体（用于闹钟 requestCode 不撞车）
+        val updatedTodo = repo.upsertTodo(oldTodo.copy(remindBeforeMinutes = 15))
+        assertTrue(updatedTodo.id > 0L)
+        assertEquals(15, updatedTodo.remindBeforeMinutes)
+        assertEquals(15, upgraded.todoDao().getAllList().single().remindBeforeMinutes)
+
+        val savedEvent1 = repo.upsertEvent(
+            com.augi.schedule.data.db.ScheduleEventEntity(title = "新日程1", startEpochDay = 20501L, startMinute = 600, endEpochDay = 20501L, endMinute = 700, remindBeforeMinutes = 30)
+        )
+        val savedEvent2 = repo.upsertEvent(
+            com.augi.schedule.data.db.ScheduleEventEntity(title = "新日程2", startEpochDay = 20501L, startMinute = 800, endEpochDay = 20501L, endMinute = 900)
+        )
+        assertTrue(savedEvent1.id > 0L)
+        assertTrue(savedEvent2.id > savedEvent1.id)
+        assertEquals(30, savedEvent1.remindBeforeMinutes)
+        assertNull(savedEvent2.remindBeforeMinutes)
+        assertEquals(3, upgraded.scheduleEventDao().getAllList().size)
+
+        runCatching { upgraded.close() }
+        runCatching { dbFile.delete() }
     }
 }

@@ -243,7 +243,9 @@ fun TimetableScreen(
         } else {
             val maxSection = maxOf(10, slots.maxOfOrNull { it.endSection } ?: 10).coerceAtMost(20)
             val rowHeight = 58.dp
-            val axisWidth = 34.dp
+            val bigAxisWidth = 28.dp
+            val axisWidth = 32.dp // 小节号列宽；其左边新增一列跨两行合并的大节表头
+            val totalAxisWidth = bigAxisWidth + axisWidth
             val scrollState = rememberScrollState()
             val gridBoxHeight = rowHeight * maxSection
 
@@ -293,17 +295,25 @@ fun TimetableScreen(
             BoxWithConstraints(modifier = gridSwipeModifier) {
                 val density = LocalDensity.current
                 val totalPx = constraints.maxWidth
-                val axisPx = with(density) { axisWidth.toPx() }.roundToInt()
-                val dayWidthPx = ((totalPx - axisPx).coerceAtLeast(visibleDays.size)) / visibleDays.size
-                val axisDp = with(density) { axisPx.toDp() }
+                val bigAxisPx = with(density) { bigAxisWidth.toPx() }.roundToInt()
+                val totalAxisPx = with(density) { totalAxisWidth.toPx() }.roundToInt()
+                val dayWidthPx = ((totalPx - totalAxisPx).coerceAtLeast(visibleDays.size)) / visibleDays.size
+                val bigAxisDp = with(density) { bigAxisPx.toDp() }
+                val secAxisDp = with(density) { (totalAxisPx - bigAxisPx).toDp() }
+                val totalAxisDp = with(density) { totalAxisPx.toDp() }
                 val colDp = with(density) { dayWidthPx.toDp() }
                 val dividerColor = MaterialTheme.colorScheme.outlineVariant
 
                 Column(Modifier.fillMaxSize()) {
                     // 固定星期表头
                     Row(modifier = Modifier.fillMaxWidth().height(40.dp).background(MaterialTheme.colorScheme.surface)) {
-                        Box(Modifier.width(axisDp).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                            Text("节", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(modifier = Modifier.width(totalAxisDp).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.width(bigAxisDp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                Text("大", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Box(Modifier.width(secAxisDp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                Text("节", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         visibleDays.forEach { day ->
                             val isToday = day == todayDayOfWeek
@@ -326,29 +336,66 @@ fun TimetableScreen(
                     HorizontalDivider()
 
                     Box(modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(scrollState)) {
-                        // 背景网格与左侧节次刻度
-                        Column(modifier = Modifier.fillMaxWidth().height(gridBoxHeight)) {
-                            for (sec in 1..maxSection) {
-                                Row(modifier = Modifier.fillMaxWidth().height(rowHeight)) {
-                                    Box(
-                                        modifier = Modifier.width(axisDp).fillMaxHeight()
-                                            .border(width = 0.5.dp, color = dividerColor),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        val t = sectionTimes.firstOrNull { it.sectionNo == sec }?.startMinute
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("$sec", fontSize = 10.sp, fontWeight = if (sec % 2 == 1) FontWeight.Bold else FontWeight.Normal)
-                                            if (t != null) {
-                                                Text(ScheduleLogic.formatMinutes(t), fontSize = 7.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box(modifier = Modifier.fillMaxWidth().height(gridBoxHeight)) {
+                            // 背景网格与小节号列（左侧预留大节列宽度）
+                            Column(modifier = Modifier.fillMaxWidth().height(gridBoxHeight)) {
+                                for (sec in 1..maxSection) {
+                                    Row(modifier = Modifier.fillMaxWidth().height(rowHeight)) {
+                                        Spacer(Modifier.width(bigAxisDp).fillMaxHeight())
+                                        Box(
+                                            modifier = Modifier.width(secAxisDp).fillMaxHeight()
+                                                .border(width = 0.5.dp, color = dividerColor),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            val t = sectionTimes.firstOrNull { it.sectionNo == sec }?.startMinute
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("$sec", fontSize = 10.sp, fontWeight = if (sec % 2 == 1) FontWeight.Bold else FontWeight.Normal)
+                                                if (t != null) {
+                                                    Text(ScheduleLogic.formatMinutes(t), fontSize = 7.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
                                             }
                                         }
+                                        repeat(visibleDays.size) {
+                                            val isBigEnd = sec % 2 == 0
+                                            Box(
+                                                modifier = Modifier.width(colDp).fillMaxHeight()
+                                                    .border(width = if (isBigEnd) 1.dp else 0.4.dp, color = dividerColor)
+                                            )
+                                        }
                                     }
-                                    repeat(visibleDays.size) {
-                                        val isBigEnd = sec % 2 == 0
-                                        Box(
-                                            modifier = Modifier.width(colDp).fillMaxHeight()
-                                                .border(width = if (isBigEnd) 1.dp else 0.4.dp, color = dividerColor)
+                                }
+                            }
+
+                            // 左侧大节合并表头：1、2 节合并为第一大节，3、4 节合并为第二大节，依此类推（第五大节为 9、10 节）
+                            Column(
+                                modifier = Modifier.width(bigAxisDp).height(gridBoxHeight)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                            ) {
+                                for (span in ScheduleLogic.bigSectionSpans(maxSection)) {
+                                    val spanHeight = rowHeight * span.sectionCount
+                                    val startTime = sectionTimes.firstOrNull { it.sectionNo == span.startSection }?.startMinute
+                                    val endTime = sectionTimes.firstOrNull { it.sectionNo == span.endSection }?.endMinute
+                                    Column(
+                                        modifier = Modifier.width(bigAxisDp).height(spanHeight)
+                                            .border(width = 0.5.dp, color = dividerColor),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Text(
+                                            text = ScheduleLogic.bigSectionName(span.bigIndex).map { it.toString() }.joinToString("\n"),
+                                            fontSize = 10.sp,
+                                            lineHeight = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (startTime != null && endTime != null && spanHeight >= 100.dp) {
+                                            Spacer(Modifier.height(2.dp))
+                                            val stText = ScheduleLogic.formatMinutes(startTime).removePrefix("0")
+                                            val enText = ScheduleLogic.formatMinutes(endTime).removePrefix("0")
+                                            Text(stText, fontSize = 7.sp, lineHeight = 9.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(enText, fontSize = 7.sp, lineHeight = 9.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                 }
                             }
@@ -367,7 +414,7 @@ fun TimetableScreen(
                                 val hPx = (with(density) { (rowHeight * spanSec).toPx() }.roundToInt() - 3).coerceAtLeast(24)
                                 val laneLeft = (p.lane * dayWidthPx) / p.laneCount
                                 val laneRight = ((p.lane + 1) * dayWidthPx) / p.laneCount
-                                val xPx = axisPx + dayIndex * dayWidthPx + laneLeft + 2
+                                val xPx = totalAxisPx + dayIndex * dayWidthPx + laneLeft + 2
                                 val wPx = (laneRight - laneLeft - 4).coerceAtLeast(20)
                                 val cardWidthDp = with(density) { wPx.toDp() }
                                 val cardHeightDp = with(density) { hPx.toDp() }

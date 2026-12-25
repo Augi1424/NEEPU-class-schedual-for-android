@@ -13,6 +13,8 @@ import com.augi.schedule.data.repo.ScheduleImportSummary
 import com.augi.schedule.data.repo.GpaEntryDraft
 import com.augi.schedule.data.repo.SettingsStore
 import com.augi.schedule.domain.*
+import com.augi.schedule.notify.PomodoroStore
+import com.augi.schedule.notify.ReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -89,6 +91,65 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
     val importPreview = MutableStateFlow<ImportPreviewUi?>(null)
     val importLoading = MutableStateFlow<String?>(null)
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 32)
+
+    /** 全屏番茄钟计时页是否展开（关闭后计时仍在后台继续，到点系统通知）。 */
+    val showPomodoroScreen = MutableStateFlow(false)
+
+    // ---------- 本地系统提醒同步 ----------
+    fun syncAllRemindersInBackground() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { ReminderScheduler.syncAllReminders(app) }
+        }
+    }
+
+    private fun syncSectionRemindersInBackground() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { ReminderScheduler.syncSectionReminders(app) }
+        }
+    }
+
+    fun onAppForeground() {
+        syncAllRemindersInBackground()
+    }
+
+    // ---------- 番茄钟 ----------
+    fun startPomodoro(minutesText: String) {
+        val m = PomodoroLogic.parseMinutesInput(minutesText)
+        if (m == null) {
+            emitMessage("番茄钟时长请输入 ${PomodoroLogic.MIN_MINUTES}～${PomodoroLogic.MAX_MINUTES} 之间的整数分钟（默认 ${PomodoroLogic.DEFAULT_MINUTES} 分钟）")
+            return
+        }
+        PomodoroStore.start(app, m)
+        emitMessage("番茄钟已开始：$m 分钟，到点将发系统通知提醒")
+    }
+
+    fun pausePomodoro() {
+        PomodoroStore.pause(app)
+    }
+
+    fun resumePomodoro() {
+        PomodoroStore.resume(app)
+        emitMessage("番茄钟已继续，到点将发系统通知提醒")
+    }
+
+    fun resetPomodoro(restoreFactoryDefault: Boolean = false) {
+        PomodoroStore.reset(app, restoreFactoryDefault)
+        if (restoreFactoryDefault) emitMessage("已恢复默认 ${PomodoroLogic.DEFAULT_MINUTES} 分钟")
+    }
+
+    /** 保存小节上下课提醒配置并立即重排系统闹钟。 */
+    fun saveSectionRemindConfig(startSections: Set<Int>, endSections: Set<Int>, advanceMinutes: Int) {
+        settings.setSectionRemindStartSections(startSections)
+        settings.setSectionRemindEndSections(endSections)
+        settings.setSectionRemindAdvanceMinutes(advanceMinutes)
+        syncSectionRemindersInBackground()
+        val count = (startSections + endSections).size
+        if (startSections.isEmpty() && endSections.isEmpty()) {
+            emitMessage("已保存：当前未开启任何小节提醒（默认不提醒）")
+        } else {
+            emitMessage("小节提醒已开启（涉及 $count 个小节，${ReminderLogic.remindLabel(advanceMinutes)}），到点按当天是否有课提醒")
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -389,6 +450,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
                     if (week1Monday != null) append("；已按所在周周一 ${formatEpochDay(week1Monday.toEpochDay())} 记录")
                 }
                 emitMessage("课表导入完成：新增 ${summary.insertedCourses} 门、更新 ${summary.updatedCourses} 门、移除 ${summary.deletedCourses} 门$extra")
+                syncSectionRemindersInBackground()
             } catch (e: Exception) {
                 importPreview.value = cur.copy(isSaving = false)
                 emitMessage("课表导入失败：${e.message ?: e.javaClass.simpleName}")
@@ -462,7 +524,10 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         }
     }
 
-    fun deleteCourse(course: CourseEntity) = runIo { repo.deleteCourse(course) }
+    fun deleteCourse(course: CourseEntity) = runIo {
+        repo.deleteCourse(course)
+        ReminderScheduler.syncSectionReminders(app)
+    }
     fun saveSlotManual(slot: CourseSlotEntity, clearUnscheduledOverlap: Boolean = false) {
         viewModelScope.launch {
             try {
@@ -475,6 +540,7 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
                             repo.updateCourseUnscheduled(course, remaining)
                         }
                     }
+                    ReminderScheduler.syncSectionReminders(app)
                 }
             } catch (e: Exception) {
                 messages.emit("保存时段失败：${e.message}")
@@ -482,17 +548,30 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         }
     }
 
-    fun deleteSlot(id: Long) = runIo { repo.deleteSlot(id) }
+    fun deleteSlot(id: Long) = runIo {
+        repo.deleteSlot(id)
+        ReminderScheduler.syncSectionReminders(app)
+    }
     fun rematchCourseCredit(courseId: Long) = runIo { repo.rematchSingleCourseCredit(courseId) }
 
-    fun saveSemester(entity: SemesterEntity) = runIo { repo.saveSemester(entity) }
-    fun deleteSemester(entity: SemesterEntity) = runIo { repo.deleteSemester(entity) }
-    fun saveSectionTime(entity: SectionTimeEntity) = runIo { repo.saveSectionTime(entity) }
+    fun saveSemester(entity: SemesterEntity) = runIo {
+        repo.saveSemester(entity)
+        ReminderScheduler.syncSectionReminders(app)
+    }
+    fun deleteSemester(entity: SemesterEntity) = runIo {
+        repo.deleteSemester(entity)
+        ReminderScheduler.syncSectionReminders(app)
+    }
+    fun saveSectionTime(entity: SectionTimeEntity) = runIo {
+        repo.saveSectionTime(entity)
+        ReminderScheduler.syncSectionReminders(app)
+    }
 
     fun replaceSectionTimes(entries: List<SectionTimeEntity>) {
         val sem = activeSemester.value ?: return
         runIo {
             repo.replaceSectionTimes(sem.id, entries.map { it.copy(semesterId = sem.id) })
+            ReminderScheduler.syncSectionReminders(app)
             emitMessage("小节上下课时间已保存")
         }
     }
@@ -505,18 +584,29 @@ class MainViewModel(private val app: KebiaoApp) : ViewModel() {
         }
     }
 
-    // 待办与日程（仅应用内管理，不做系统提醒）
+    // 待办与日程（本地系统通知提醒由用户自行选择提前时间，默认不提醒）
     fun upsertTodo(entity: TodoEntity) = runIo {
-        repo.upsertTodo(entity.copy(createdAt = if (entity.id == 0L) System.currentTimeMillis() else entity.createdAt))
+        val saved = repo.upsertTodo(entity)
+        ReminderScheduler.syncTodoReminder(app, saved)
     }
 
     fun toggleTodo(entity: TodoEntity) = runIo {
-        repo.upsertTodo(entity.copy(isDone = !entity.isDone, completedAt = if (!entity.isDone) System.currentTimeMillis() else null))
+        val updated = repo.upsertTodo(entity.copy(isDone = !entity.isDone, completedAt = if (!entity.isDone) System.currentTimeMillis() else null))
+        ReminderScheduler.syncTodoReminder(app, updated)
     }
 
-    fun deleteTodo(entity: TodoEntity) = runIo { repo.deleteTodo(entity) }
-    fun upsertEvent(entity: ScheduleEventEntity) = runIo { repo.upsertEvent(entity) }
-    fun deleteEvent(entity: ScheduleEventEntity) = runIo { repo.deleteEvent(entity) }
+    fun deleteTodo(entity: TodoEntity) = runIo {
+        repo.deleteTodo(entity)
+        ReminderScheduler.cancelTodoReminder(app, entity.id)
+    }
+    fun upsertEvent(entity: ScheduleEventEntity) = runIo {
+        val saved = repo.upsertEvent(entity)
+        ReminderScheduler.syncEventReminder(app, saved)
+    }
+    fun deleteEvent(entity: ScheduleEventEntity) = runIo {
+        repo.deleteEvent(entity)
+        ReminderScheduler.cancelEventReminder(app, entity.id)
+    }
 
     // 培养方案学分库手动添加（仅名称必填）
     fun addManualPlanCourse(

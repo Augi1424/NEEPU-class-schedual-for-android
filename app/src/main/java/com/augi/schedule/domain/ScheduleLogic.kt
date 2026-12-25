@@ -51,6 +51,70 @@ object ScheduleLogic {
         return LocalTime.of(minute / 60, minute % 60).format(timeFmt)
     }
 
+    /**
+     * 小节时刻手动输入容错解析：支持 "08:45"、"8:5"、"850"、"0830"、"8点"不识别，空串返回 null，非法时间返回 null。
+     * 返回 0..1439 的分钟数，仅用于设置页手动填写小节时刻，不影响表格导入解析。
+     */
+    fun parseFlexibleTimeInput(raw: String): Int? {
+        val t = raw.trim().replace('：', ':').replace('.', ':').replace(" ", "")
+        if (t.isEmpty()) return null
+        if (t.contains(':')) {
+            val parts = t.split(':')
+            if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) return null
+            if (!parts[0].all { it.isDigit() } || !parts[1].all { it.isDigit() }) return null
+            if (parts[0].length > 2 || parts[1].length > 2) return null
+            val h = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            return if (h in 0..23 && m in 0..59) h * 60 + m else null
+        }
+        if (!t.all { it.isDigit() }) return null
+        return when (t.length) {
+            1, 2 -> t.toIntOrNull()?.takeIf { it in 0..23 }?.times(60)
+            3 -> {
+                val h = t.substring(0, 1).toIntOrNull() ?: return null
+                val m = t.substring(1).toIntOrNull() ?: return null
+                if (m in 0..59) h * 60 + m else null
+            }
+            4 -> {
+                val h = t.substring(0, 2).toIntOrNull() ?: return null
+                val m = t.substring(2).toIntOrNull() ?: return null
+                if (h in 0..23 && m in 0..59) h * 60 + m else null
+            }
+            else -> null
+        }
+    }
+
+    /** 小节所属大节序号：1、2 节为第 1 大节，3、4 节为第 2 大节，依此类推。 */
+    fun bigSectionIndexOf(sectionNo: Int): Int = if (sectionNo < 1) 1 else (sectionNo - 1) / 2 + 1
+
+    private fun chineseNumber(n: Int): String {
+        if (n <= 10) return arrayOf("", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十")[n]
+        if (n < 20) return "十" + chineseNumber(n - 10)
+        if (n < 100) {
+            val tens = n / 10
+            val ones = n % 10
+            return chineseNumber(tens) + "十" + (if (ones == 0) "" else chineseNumber(ones))
+        }
+        return n.toString()
+    }
+
+    fun bigSectionName(bigIndex: Int): String = "第${chineseNumber(bigIndex.coerceAtLeast(1))}大节"
+
+    /** 把 1..maxSection 两两合并成大节区间（如 1..10 得到 5 个大节，各跨 2 行）。 */
+    fun bigSectionSpans(maxSection: Int): List<BigSectionSpan> {
+        if (maxSection < 1) return emptyList()
+        val out = ArrayList<BigSectionSpan>()
+        var sec = 1
+        var idx = 1
+        while (sec <= maxSection) {
+            val end = minOf(sec + 1, maxSection)
+            out.add(BigSectionSpan(idx, sec, end, end - sec + 1))
+            sec += 2
+            idx++
+        }
+        return out
+    }
+
     fun sectionLabel(start: Int, end: Int): String = if (start == end) "第${start}节" else "第${start}-${end}节"
 
     fun weeksSummary(weeks: Set<Int>): String = WeekCodec.formatRanges(weeks, "、")
@@ -86,6 +150,13 @@ object ScheduleLogic {
         return (ldt.toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(zoneOffsetSeconds))) * 1000L
     }
 }
+
+data class BigSectionSpan(
+    val bigIndex: Int,
+    val startSection: Int,
+    val endSection: Int,
+    val sectionCount: Int
+)
 
 data class ConflictWindow(
     val label: String,

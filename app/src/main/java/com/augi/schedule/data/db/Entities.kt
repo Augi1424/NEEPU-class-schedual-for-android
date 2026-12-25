@@ -124,7 +124,9 @@ data class TodoEntity(
     @ColumnInfo(name = "course_id") val courseId: Long? = null,
     @ColumnInfo(name = "is_done") val isDone: Boolean = false,
     @ColumnInfo(name = "completed_at") val completedAt: Long? = null,
-    @ColumnInfo(name = "created_at") val createdAt: Long = 0L
+    @ColumnInfo(name = "created_at") val createdAt: Long = 0L,
+    /** 提前多少分钟发系统通知；null 表示不提醒，0 表示到点提醒。需同时有截止日期与具体时间且未完成才生效。 */
+    @ColumnInfo(name = "remind_before_minutes") val remindBeforeMinutes: Int? = null
 )
 
 @Entity(tableName = "schedule_events")
@@ -137,7 +139,9 @@ data class ScheduleEventEntity(
     @ColumnInfo(name = "start_minute") val startMinute: Int,
     @ColumnInfo(name = "end_epoch_day") val endEpochDay: Long,
     @ColumnInfo(name = "end_minute") val endMinute: Int,
-    @ColumnInfo(name = "color_index") val colorIndex: Int = 3
+    @ColumnInfo(name = "color_index") val colorIndex: Int = 3,
+    /** 提前多少分钟发系统通知；null 表示不提醒，0 表示到点提醒。 */
+    @ColumnInfo(name = "remind_before_minutes") val remindBeforeMinutes: Int? = null
 )
 
 @Entity(tableName = "meta")

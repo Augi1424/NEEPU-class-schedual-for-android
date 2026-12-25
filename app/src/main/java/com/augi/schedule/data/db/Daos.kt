@@ -34,6 +34,9 @@ interface SemesterDao {
     @Query("SELECT * FROM section_times WHERE semester_id = :semesterId ORDER BY section_no")
     fun observeSectionTimes(semesterId: Long): Flow<List<SectionTimeEntity>>
 
+    @Query("SELECT * FROM section_times WHERE semester_id = :semesterId ORDER BY section_no")
+    suspend fun getSectionTimesForSemester(semesterId: Long): List<SectionTimeEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSectionTime(entity: SectionTimeEntity)
 
@@ -136,6 +139,9 @@ interface TodoDao {
     @Query("SELECT * FROM todos ORDER BY is_done ASC, COALESCE(due_date_epoch_day, 999999999) ASC, COALESCE(due_minute_of_day, 99999) ASC, priority DESC, id DESC")
     fun observeAll(): Flow<List<TodoEntity>>
 
+    @Query("SELECT * FROM todos")
+    suspend fun getAllList(): List<TodoEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: TodoEntity): Long
 
@@ -150,6 +156,9 @@ interface TodoDao {
 interface ScheduleEventDao {
     @Query("SELECT * FROM schedule_events ORDER BY start_epoch_day ASC, start_minute ASC")
     fun observeAll(): Flow<List<ScheduleEventEntity>>
+
+    @Query("SELECT * FROM schedule_events")
+    suspend fun getAllList(): List<ScheduleEventEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ScheduleEventEntity): Long

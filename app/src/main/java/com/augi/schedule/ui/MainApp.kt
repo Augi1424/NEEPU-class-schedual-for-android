@@ -1,5 +1,6 @@
 package com.augi.schedule.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.augi.schedule.KebiaoApp
@@ -23,7 +26,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun MainApp() {
+fun MainApp(
+    pendingOpenTab: Int? = null,
+    pendingOpenPomodoro: Boolean = false,
+    onConsumedPendingNav: () -> Unit = {}
+) {
     val context = LocalContext.current
     val app = context.applicationContext as KebiaoApp
     val vm: MainViewModel = viewModel(factory = MainViewModel.factory(app))
@@ -34,6 +41,27 @@ fun MainApp() {
 
     LaunchedEffect(Unit) {
         vm.messages.collect { snackbarHostState.showSnackbar(it) }
+    }
+
+    // 处理点击系统通知跳转对应页面 / 打开番茄钟
+    LaunchedEffect(pendingOpenTab, pendingOpenPomodoro) {
+        if (pendingOpenTab != null || pendingOpenPomodoro) {
+            if (pendingOpenTab != null) selectedTab = pendingOpenTab.coerceIn(0, 4)
+            if (pendingOpenPomodoro) vm.showPomodoroScreen.value = true
+            onConsumedPendingNav()
+        }
+    }
+
+    // 每次 App 回到前台自动重新同步提醒闹钟：用户在系统设置开完通知/精确闹钟权限返回后立即生效
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) {
+                vm.onAppForeground()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val schedulePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -70,6 +98,7 @@ fun MainApp() {
 
     val preview by vm.importPreview.collectAsStateWithLifecycle()
     val loading by vm.importLoading.collectAsStateWithLifecycle()
+    val showPomodoro by vm.showPomodoroScreen.collectAsStateWithLifecycle()
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -116,6 +145,14 @@ fun MainApp() {
                 2 -> TodoScreen(vm, bodyModifier)
                 3 -> GpaScreen(vm, bodyModifier)
                 else -> SettingsScreen(vm, launchSchedulePicker, launchPlanPicker, triggerExport, bodyModifier)
+            }
+        }
+
+        // 全屏番茄钟覆盖层：关闭页面或按返回键后计时仍在后台继续
+        if (showPomodoro) {
+            BackHandler { vm.showPomodoroScreen.value = false }
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, shadowElevation = 8.dp) {
+                PomodoroScreen(vm, onClose = { vm.showPomodoroScreen.value = false }, modifier = Modifier.fillMaxSize())
             }
         }
 

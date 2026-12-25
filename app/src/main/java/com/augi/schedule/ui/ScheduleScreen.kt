@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.augi.schedule.data.db.ScheduleEventEntity
 import com.augi.schedule.domain.*
+import com.augi.schedule.notify.PomodoroStore
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 
 @Composable
@@ -35,6 +37,10 @@ fun ScheduleScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
     var editingEvent by remember { mutableStateOf<ScheduleEventEntity?>(null) }
     var showNewEvent by remember { mutableStateOf(false) }
+
+    val requestNotif = rememberNotificationPermissionRequester { granted ->
+        if (!granted) vm.emitMessage("未授予通知权限，日程提醒可能无法在通知栏弹出；可在「我的 → 提醒权限设置」开启")
+    }
 
     val weekNum: Int? = semester?.week1MondayEpochDay?.let { ep ->
         ScheduleLogic.weekNumberOfDate(LocalDate.ofEpochDay(ep), selectedDate)
@@ -102,6 +108,44 @@ fun ScheduleScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // 番茄钟入口卡：正在计时时显示实时剩余时间，点按进入番茄钟页面
+            item {
+                var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        nowMs = System.currentTimeMillis()
+                        val st = PomodoroStore.state(context)
+                        if (st.isRunning && st.remainingMs(nowMs) <= 0L) {
+                            PomodoroStore.completeIfDueInForeground(context, nowMs)
+                        }
+                        delay(500)
+                    }
+                }
+                val pState = remember(nowMs) { PomodoroStore.state(context) }
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { vm.showPomodoroScreen.value = true },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("番茄钟", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                when {
+                                    pState.isRunning -> "专注中 · 剩余 ${PomodoroLogic.formatRemaining(pState.remainingMs(nowMs))}"
+                                    pState.isPaused -> "已暂停 · 剩余 ${PomodoroLogic.formatRemaining(pState.pausedRemainingMs)}"
+                                    else -> "默认 ${pState.defaultMinutes} 分钟（可自定义）· 到点系统通知"
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { vm.showPomodoroScreen.value = true }) {
+                            Text(if (pState.isRunning || pState.isPaused) "查看" else "进入", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("课程安排", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -173,6 +217,9 @@ fun ScheduleScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                         }
                         Text(startStr, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                         if (e.location.isNotBlank()) Text("地点：${e.location}", fontSize = 12.sp)
+                        if (e.remindBeforeMinutes != null) {
+                            Text("提醒：${ReminderLogic.remindLabel(e.remindBeforeMinutes)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                        }
                         if (e.note.isNotBlank()) Text("备注：${e.note}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (realOverlaps.isNotEmpty()) {
                             Text("时间重叠提示：与 ${realOverlaps.joinToString("、") { it.label }} 重叠（仅提示）", fontSize = 11.sp, color = MaterialTheme.colorScheme.tertiary)
@@ -216,6 +263,7 @@ fun ScheduleScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 editingEvent = null
             },
             onSave = { e ->
+                if (e.remindBeforeMinutes != null) requestNotif()
                 vm.upsertEvent(e)
                 showNewEvent = false
                 editingEvent = null
@@ -240,6 +288,7 @@ fun EditEventDialog(
     var startMin by remember { mutableIntStateOf(initial?.startMinute ?: 14 * 60) }
     var endDay by remember { mutableLongStateOf(initial?.endEpochDay ?: defaultDate.toEpochDay()) }
     var endMin by remember { mutableIntStateOf(initial?.endMinute ?: 15 * 60 + 30) }
+    var remindBefore by remember { mutableStateOf(ReminderLogic.normalizeEventAdvance(initial?.remindBeforeMinutes)) }
 
     val startAbs = startDay * 1440L + startMin
     val endAbs = endDay * 1440L + endMin
@@ -253,7 +302,8 @@ fun EditEventDialog(
         startEpochDay = startDay,
         startMinute = startMin,
         endEpochDay = endDay,
-        endMinute = endMin
+        endMinute = endMin,
+        remindBeforeMinutes = remindBefore
     )
     val conflicts = if (timeValid) computeConflicts(draft) else emptyList()
 
@@ -295,6 +345,12 @@ fun EditEventDialog(
 
                 OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("地点（选填）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("备注（选填）") }, modifier = Modifier.fillMaxWidth())
+
+                RemindBeforeSelector(
+                    value = remindBefore,
+                    onChange = { remindBefore = it },
+                    label = "开始提醒（按上面的开始日期与时间）"
+                )
 
                 if (conflicts.isNotEmpty()) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
