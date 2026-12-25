@@ -20,6 +20,7 @@ import com.augi.schedule.ui.theme.KebiaoTheme
 
 class MainActivity : ComponentActivity() {
     private val pendingOpenTab = mutableStateOf<Int?>(null)
+    private val pendingOpenSubTab = mutableStateOf<Int?>(null)
     private val pendingOpenPomodoro = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,11 +41,14 @@ class MainActivity : ComponentActivity() {
                 SystemBarAppearance(dark)
                 MainApp(
                     pendingOpenTab = pendingOpenTab.value,
+                    pendingOpenSubTab = pendingOpenSubTab.value,
                     pendingOpenPomodoro = pendingOpenPomodoro.value,
                     onConsumedPendingNav = {
                         pendingOpenTab.value = null
+                        pendingOpenSubTab.value = null
                         pendingOpenPomodoro.value = false
                         intent?.removeExtra(NotificationHelper.EXTRA_OPEN_TAB)
+                        intent?.removeExtra(NotificationHelper.EXTRA_OPEN_PLAN_SUB_TAB)
                         intent?.removeExtra(NotificationHelper.EXTRA_OPEN_POMODORO)
                     }
                 )
@@ -62,6 +66,11 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         if (intent.hasExtra(NotificationHelper.EXTRA_OPEN_TAB)) {
             pendingOpenTab.value = intent.getIntExtra(NotificationHelper.EXTRA_OPEN_TAB, 0)
+        }
+        if (intent.hasExtra(NotificationHelper.EXTRA_OPEN_PLAN_SUB_TAB)) {
+            pendingOpenSubTab.value = intent.getIntExtra(NotificationHelper.EXTRA_OPEN_PLAN_SUB_TAB, 0)
+        } else {
+            pendingOpenSubTab.value = null
         }
         if (intent.getBooleanExtra(NotificationHelper.EXTRA_OPEN_POMODORO, false)) {
             pendingOpenPomodoro.value = true

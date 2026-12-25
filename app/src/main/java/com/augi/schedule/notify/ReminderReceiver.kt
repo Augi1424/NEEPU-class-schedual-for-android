@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.augi.schedule.ui.MainTabs
+import com.augi.schedule.ui.PlanSubTabs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,7 +26,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 val body = intent.getStringExtra(ReminderScheduler.EXTRA_BODY) ?: ""
                 val notifyId = intent.getIntExtra(ReminderScheduler.EXTRA_NOTIFY_ID, 1001)
                 NotificationHelper.show(
-                    ctx, NotificationHelper.CHANNEL_SCHEDULE_TODO, notifyId, title, body, openTab = MainTabs.SCHEDULE
+                    ctx, NotificationHelper.CHANNEL_SCHEDULE_TODO, notifyId, title, body,
+                    openTab = MainTabs.PLAN, planSubTab = PlanSubTabs.SCHEDULE
                 )
             }
 
@@ -34,7 +36,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 val body = intent.getStringExtra(ReminderScheduler.EXTRA_BODY) ?: ""
                 val notifyId = intent.getIntExtra(ReminderScheduler.EXTRA_NOTIFY_ID, 2001)
                 NotificationHelper.show(
-                    ctx, NotificationHelper.CHANNEL_SCHEDULE_TODO, notifyId, title, body, openTab = MainTabs.TODO
+                    ctx, NotificationHelper.CHANNEL_SCHEDULE_TODO, notifyId, title, body,
+                    openTab = MainTabs.PLAN, planSubTab = PlanSubTabs.TODO
                 )
             }
 

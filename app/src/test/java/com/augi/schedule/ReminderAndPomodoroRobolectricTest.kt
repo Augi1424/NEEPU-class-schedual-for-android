@@ -10,6 +10,7 @@ import com.augi.schedule.data.db.*
 import com.augi.schedule.domain.PomodoroLogic
 import com.augi.schedule.notify.*
 import com.augi.schedule.ui.MainTabs
+import com.augi.schedule.ui.PlanSubTabs
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -65,6 +66,12 @@ class ReminderAndPomodoroRobolectricTest {
         return shadowOf(pi).savedIntent.getIntExtra(NotificationHelper.EXTRA_OPEN_TAB, -1)
     }
 
+    private fun planSubTabOfNotification(title: String): Int {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val n = shadowOf(nm).allNotifications.firstOrNull { it.extras.getString("android.title") == title }!!
+        return shadowOf(n.contentIntent).savedIntent.getIntExtra(NotificationHelper.EXTRA_OPEN_PLAN_SUB_TAB, -1)
+    }
+
     @Test
     fun notificationHelperCreatesChannelsAndPostsSystemNotification() {
         NotificationHelper.createChannels(context)
@@ -103,7 +110,9 @@ class ReminderAndPomodoroRobolectricTest {
                 .putExtra(ReminderScheduler.EXTRA_BODY, "开始时间：2026-12-26 10:00")
         )
         assertTrue(notificationTitles().contains("日程提醒 · 组会"))
-        assertEquals(MainTabs.SCHEDULE, openTabOfNotification("日程提醒 · 组会"))
+        // 日程与待办合并进底部「计划」(index 1)，日程通知必须落到计划-日程子选项卡(0)
+        assertEquals(MainTabs.PLAN, openTabOfNotification("日程提醒 · 组会"))
+        assertEquals(PlanSubTabs.SCHEDULE, planSubTabOfNotification("日程提醒 · 组会"))
 
         rc.onReceive(
             context,
@@ -113,10 +122,9 @@ class ReminderAndPomodoroRobolectricTest {
                 .putExtra(ReminderScheduler.EXTRA_BODY, "截止时间：2026-12-26 20:00")
         )
         assertTrue(notificationTitles().contains("待办提醒 · 交实验报告"))
-        // 底部导航插入「番茄钟」(index 2) 后，待办 index 变为 3，绝不能仍跳旧索引 2
-        assertEquals(MainTabs.TODO, openTabOfNotification("待办提醒 · 交实验报告"))
-        assertEquals(3, MainTabs.TODO)
-        assertEquals(2, MainTabs.POMODORO)
+        // 待办通知同样进入底部「计划」(index 1)，但必须落到计划-待办子选项卡(1)，不能停在日程子页
+        assertEquals(MainTabs.PLAN, openTabOfNotification("待办提醒 · 交实验报告"))
+        assertEquals(PlanSubTabs.TODO, planSubTabOfNotification("待办提醒 · 交实验报告"))
 
         rc.onReceive(
             context,
@@ -127,6 +135,16 @@ class ReminderAndPomodoroRobolectricTest {
         )
         assertTrue(notificationTitles().contains("上课提醒 · 第1节"))
         assertEquals(MainTabs.TIMETABLE, openTabOfNotification("上课提醒 · 第1节"))
+
+        // 锁定底部导航与二级选项卡常量值，防后续调整时无意改乱导致通知跳错位置
+        assertEquals(5, MainTabs.COUNT)
+        assertEquals(0, MainTabs.TIMETABLE)
+        assertEquals(1, MainTabs.PLAN)
+        assertEquals(2, MainTabs.POMODORO)
+        assertEquals(3, MainTabs.GPA)
+        assertEquals(4, MainTabs.SETTINGS)
+        assertEquals(0, PlanSubTabs.SCHEDULE)
+        assertEquals(1, PlanSubTabs.TODO)
     }
 
     @Test

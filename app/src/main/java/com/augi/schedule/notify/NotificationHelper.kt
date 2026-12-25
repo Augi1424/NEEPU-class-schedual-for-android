@@ -24,6 +24,7 @@ object NotificationHelper {
 
     const val EXTRA_OPEN_TAB = "open_tab"
     const val EXTRA_OPEN_POMODORO = "open_pomodoro"
+    const val EXTRA_OPEN_PLAN_SUB_TAB = "open_plan_sub_tab"
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -73,7 +74,8 @@ object NotificationHelper {
         title: String,
         text: String,
         openTab: Int = 0,
-        openPomodoro: Boolean = false
+        openPomodoro: Boolean = false,
+        planSubTab: Int? = null
     ): Boolean {
         if (!canPostNotifications(context)) return false
         NotificationHelper.createChannels(context)
@@ -82,6 +84,7 @@ object NotificationHelper {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_TAB, openTab)
             putExtra(EXTRA_OPEN_POMODORO, openPomodoro)
+            if (planSubTab != null) putExtra(EXTRA_OPEN_PLAN_SUB_TAB, planSubTab)
         }
         val pi = PendingIntent.getActivity(
             context,

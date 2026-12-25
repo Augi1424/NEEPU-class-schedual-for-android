@@ -16,7 +16,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -35,12 +34,11 @@ import kotlinx.coroutines.withContext
 /** 底部导航 Tab 索引统一定义，通知 PendingIntent 跳转也引用同一组常量，避免增删 Tab 后索引错位。 */
 object MainTabs {
     const val TIMETABLE = 0
-    const val SCHEDULE = 1
+    const val PLAN = 1
     const val POMODORO = 2
-    const val TODO = 3
-    const val GPA = 4
-    const val SETTINGS = 5
-    const val COUNT = 6
+    const val GPA = 3
+    const val SETTINGS = 4
+    const val COUNT = 5
 }
 
 /** 番茄钟导航图标：标准秒表造型（顶部按钮 + 圆表盘 + 指针），纯矢量绘制不依赖扩展图标库。 */
@@ -73,6 +71,7 @@ private fun PomodoroTabIcon() {
 @Composable
 fun MainApp(
     pendingOpenTab: Int? = null,
+    pendingOpenSubTab: Int? = null,
     pendingOpenPomodoro: Boolean = false,
     onConsumedPendingNav: () -> Unit = {}
 ) {
@@ -83,6 +82,7 @@ fun MainApp(
     val scope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(MainTabs.TIMETABLE) }
+    var planSubTab by rememberSaveable { mutableIntStateOf(PlanSubTabs.SCHEDULE) }
 
     LaunchedEffect(Unit) {
         vm.messages.collect { snackbarHostState.showSnackbar(it) }
@@ -100,10 +100,15 @@ fun MainApp(
         }
     }
 
-    // 处理点击系统通知跳转对应页面（番茄钟通知直接切到底部「番茄钟」标签）
-    LaunchedEffect(pendingOpenTab, pendingOpenPomodoro) {
+    // 处理点击系统通知跳转对应页面（日程/待办通知都进底部「计划」标签，并落到各自的常驻子选项卡）
+    LaunchedEffect(pendingOpenTab, pendingOpenSubTab, pendingOpenPomodoro) {
         if (pendingOpenTab != null || pendingOpenPomodoro) {
-            if (pendingOpenTab != null) selectedTab = pendingOpenTab.coerceIn(0, MainTabs.COUNT - 1)
+            if (pendingOpenTab != null) {
+                selectedTab = pendingOpenTab.coerceIn(0, MainTabs.COUNT - 1)
+                if (pendingOpenTab == MainTabs.PLAN && pendingOpenSubTab != null) {
+                    planSubTab = pendingOpenSubTab.coerceIn(0, PlanSubTabs.COUNT - 1)
+                }
+            }
             if (pendingOpenPomodoro) selectedTab = MainTabs.POMODORO
             onConsumedPendingNav()
         }
@@ -165,37 +170,31 @@ fun MainApp(
                         selected = selectedTab == MainTabs.TIMETABLE,
                         onClick = { selectedTab = MainTabs.TIMETABLE },
                         icon = { Icon(Icons.Default.DateRange, contentDescription = null) },
-                        label = { Text("课表", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Clip) }
+                        label = { Text("课表", fontSize = 12.sp, maxLines = 1) }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == MainTabs.SCHEDULE,
-                        onClick = { selectedTab = MainTabs.SCHEDULE },
+                        selected = selectedTab == MainTabs.PLAN,
+                        onClick = { selectedTab = MainTabs.PLAN },
                         icon = { Icon(Icons.Default.List, contentDescription = null) },
-                        label = { Text("日程", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Clip) }
+                        label = { Text("计划", fontSize = 12.sp, maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == MainTabs.POMODORO,
                         onClick = { selectedTab = MainTabs.POMODORO },
                         icon = { PomodoroTabIcon() },
-                        label = { Text("番茄钟", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Clip) }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == MainTabs.TODO,
-                        onClick = { selectedTab = MainTabs.TODO },
-                        icon = { Icon(Icons.Default.Check, contentDescription = null) },
-                        label = { Text("待办", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Clip) }
+                        label = { Text("番茄钟", fontSize = 12.sp, maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == MainTabs.GPA,
                         onClick = { selectedTab = MainTabs.GPA },
                         icon = { Icon(Icons.Default.Star, contentDescription = null) },
-                        label = { Text("绩点", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Clip) }
+                        label = { Text("绩点", fontSize = 12.sp, maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == MainTabs.SETTINGS,
                         onClick = { selectedTab = MainTabs.SETTINGS },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text("我的", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Clip) }
+                        label = { Text("我的", fontSize = 12.sp, maxLines = 1) }
                     )
                 }
             }
@@ -203,9 +202,8 @@ fun MainApp(
             val bodyModifier = Modifier.fillMaxSize().padding(innerPadding)
             when (selectedTab) {
                 MainTabs.TIMETABLE -> TimetableScreen(vm, launchSchedulePicker, launchPlanPicker, triggerExport, bodyModifier)
-                MainTabs.SCHEDULE -> ScheduleScreen(vm, bodyModifier)
+                MainTabs.PLAN -> PlanScreen(vm, planSubTab, { planSubTab = it }, bodyModifier)
                 MainTabs.POMODORO -> PomodoroScreen(vm, bodyModifier)
-                MainTabs.TODO -> TodoScreen(vm, bodyModifier)
                 MainTabs.GPA -> GpaScreen(vm, bodyModifier)
                 else -> SettingsScreen(vm, launchSchedulePicker, launchPlanPicker, triggerExport, bodyModifier)
             }
