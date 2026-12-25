@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,66 +89,70 @@ fun GpaScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
     }
 
+    val density = LocalDensity.current
+    // 键盘高度只作为底部 LazyColumn 的「列表内可滚动 contentPadding」：
+    // 不在外层固定 Column 上加 imePadding（那会在键盘上方垫出一块实心空白把内容顶走），
+    // 同时保证最后一行的学分/绩点输入框聚焦时也能滚到键盘上方。
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+
     Column(
-        modifier = modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = modifier.fillMaxSize().padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("GPA 绩点计算", fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            Text("GPA 绩点计算", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
             Text("Σ(学分×绩点)÷Σ学分", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        // 顶部 GPA 实时结果卡
+        // 顶部 GPA 实时结果卡（紧凑横条版，缩短高度、保留全部统计与开关）
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
         ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("实时加权平均绩点", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(
-                            GpaCalculator.formatGpa(summary.gpa),
-                            fontSize = 38.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            "计入：${summary.includedCount} 门 · ${trimNum(summary.totalCredits)} 学分",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            if (countUnfilledZero && summary.pendingCount > 0) "未填 ${summary.pendingCount} 门（按 0 计入）"
-                            else "待填绩点：${summary.pendingCount} 门",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            "加权分 ${GpaCalculator.formatScore(summary.weightedPoints)}",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.15f))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("未填绩点按 0 计入", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(
-                            if (countUnfilledZero) "当前开启：已选但未填绩点的课也占学分权重" else "当前关闭（默认）：只统计已填绩点的课程",
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                        )
-                    }
-                    Switch(
-                        checked = countUnfilledZero,
-                        onCheckedChange = { vm.settings.setGpaCountUnfilledZero(it) }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "平均绩点 · 加权 ${GpaCalculator.formatScore(summary.weightedPoints)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
+                    Text(
+                        GpaCalculator.formatGpa(summary.gpa),
+                        fontSize = 28.sp,
+                        lineHeight = 31.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        "计入 ${summary.includedCount} 门 · ${trimNum(summary.totalCredits)} 学分 · 待填 ${summary.pendingCount} 门",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (countUnfilledZero) "未填按0计(开)" else "未填按0计(关)",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f),
+                                modifier = Modifier.clickable { vm.settings.setGpaCountUnfilledZero(!countUnfilledZero) }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Switch(
+                                checked = countUnfilledZero,
+                                onCheckedChange = { vm.settings.setGpaCountUnfilledZero(it) },
+                                modifier = Modifier.height(32.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -254,7 +259,7 @@ fun GpaScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(bottom = 16.dp + imeBottomDp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(entries, key = { it.id }) { item ->

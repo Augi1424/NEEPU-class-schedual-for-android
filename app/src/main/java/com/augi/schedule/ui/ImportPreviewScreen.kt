@@ -66,8 +66,9 @@ private fun PreviewScaffold(
             )
             HorizontalDivider()
             Surface(shadowElevation = 4.dp) {
+                // 外层 Surface 已有 safeDrawingPadding()（已包含 IME 键盘高度），此处不再重复 imePadding，避免键盘上方多出一块空白
                 Row(
-                    modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(onClick = onConfirm, enabled = confirmEnabled, modifier = Modifier.fillMaxWidth()) {

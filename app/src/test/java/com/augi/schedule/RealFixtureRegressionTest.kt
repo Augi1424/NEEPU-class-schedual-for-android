@@ -27,8 +27,12 @@ class RealFixtureRegressionTest {
         val plan = PlanParser.parse(grid)
         assertEquals(2025, plan.cohortYear)
         assertEquals(130, plan.courses.size)
-        assertEquals(27, plan.courses.count { it.isCompleted })
-        assertEquals(103, plan.courses.count { it.completionStatus.isBlank() })
+        // 2026-12-25 11:45 起本机培养方案原件更新为纯课程设置表：删除了逐门「完成情况」列，仅大类标题保留「应修 x / 已修 y」汇总，
+        // 因此当前原件逐门 completionStatus 均为空（isCompleted 全为 false）；
+        // 带「完成情况」列时 isCompleted（以「已修」开头）的识别仍由 ParserAndCreditTest.planParserSkipsMergedBannersAndSubtotals 覆盖。
+        assertEquals(0, plan.courses.count { it.isCompleted })
+        assertEquals(130, plan.courses.count { it.completionStatus.isBlank() })
+        assertTrue("大类横幅的应修/已修汇总后缀不得混入分组名", plan.courses.any { it.categoryGroup == "普通教育课程" })
         assertTrue("课程编号前导 0 必须保留", plan.courses.any { it.courseCode.startsWith("0") && it.courseCode.length == 9 })
         assertTrue(plan.courses.all { it.name != "合计" && it.name != "小计" })
         assertTrue(plan.courses.any { it.name == "毕业教育" && it.credit == 0.0 })

@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -161,10 +162,15 @@ fun MainApp(
     val preview by vm.importPreview.collectAsStateWithLifecycle()
     val loading by vm.importLoading.collectAsStateWithLifecycle()
 
+    // 键盘弹出时临时收起底部导航栏：避免导航栏被键盘盖住却仍占 innerPadding 在键盘上方留出空白带
+    val density = LocalDensity.current
+    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
+                if (!keyboardVisible) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = selectedTab == MainTabs.TIMETABLE,
@@ -196,6 +202,7 @@ fun MainApp(
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("我的", fontSize = 12.sp, maxLines = 1) }
                     )
+                }
                 }
             }
         ) { innerPadding ->
